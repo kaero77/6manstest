@@ -1,0 +1,107 @@
+import asyncio
+import logging
+from pathlib import Path
+
+import discord
+from discord.ext import commands
+
+from leaderboard import LeaderboardCog
+from cogs.scrim import ScrimCog
+from config import load_config
+from models.guild_store import GuildStore
+from models.player_store import PlayerStore
+from models.rank_roles_store import RankRolesStore
+from ping_panel import PingPanelCog, QueuePingView
+from queue_manager import QueueManager
+from system_control import SystemControlCog
+from views import register_persistent_views
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("scrim-bot")
+
+
+class ScrimBot(commands.Bot):
+    def __init__(self) -> None:
+        intents = discord.Intents.default()
+        intents.members = True
+        intents.guilds = True
+        intents.voice_states = True
+        super().__init__(command_prefix="!", intents=intents)
+        self.config = load_config()
+        self.store = PlayerStore(Path("data/players.json"))
+        self.guild_store = GuildStore(Path("data/guilds.json"))
+        self.rank_roles_store = RankRolesStore(Path("data/rank_roles.json"))
+        self.scrim_cog: ScrimCog | None = None
+        self.queue_manager: QueueManager | None = None
+        self._guilds_synced = False
+
+    async def setup_hook(self) -> None:
+        self.scrim_cog = ScrimCog(self, self.config, self.store, self.guild_store, self.rank_roles_store)
+        await self.add_cog(self.scrim_cog)
+        await self.add_cog(LeaderboardCog(self, self.store, self.guild_store))
+        await self.add_cog(SystemControlCog(self))
+        await self.add_cog(PingPanelCog(self))
+
+        self.queue_manager = QueueManager(self.scrim_cog)
+        self.scrim_cog.queue_manager = self.queue_manager
+
+        register_persistent_views(self, self.scrim_cog)
+
+        # Don't keep commands in global scope — we'll push them per-guild in on_ready
+        self.tree.clear_commands(guild=None)
+
+    async def on_ready(self) -> None:
+        logger.info("Logged in as %s (id=%s)", self.user, self.user.id if self.user else "?")
+        logger.info("Active in %s server(s)", len(self.guilds))
+
+        await self.change_presence(
+            activity=discord.Activity(
+                type=discord.ActivityType.competing,
+                name="6 Mans South Africa",
+                details="Competitive",
+                state="Queue Open",
+            ),
+            status=discord.Status.online,
+        )
+
+        if not self._guilds_synced:
+            try:
+                # Remove stale global commands from Discord's API
+                await self.tree.sync(guild=None)
+                logger.info("Cleared stale global commands from Discord API")
+
+                for guild in self.guilds:
+                    # Re-register commands to this guild from each cog
+                    for cog in self.cogs.values():
+                        for cmd in cog.get_app_commands():
+                            self.tree.add_command(cmd, guild=guild)
+                    gs = await self.tree.sync(guild=guild)
+                    logger.info("Synced %d commands to guild %s", len(gs), guild.name)
+            except Exception as exc:
+                logger.error("Command sync failed: %s", exc)
+            self._guilds_synced = True
+
+        for gid in self.guild_store.all_guild_ids():
+            for ch_id in self.guild_store.get_ping_buttons(gid):
+                self.add_view(QueuePingView(self.scrim_cog, ch_id))
+
+        if self.queue_manager is not None:
+            await self.queue_manager.restore_all_panels()
+
+    async def on_guild_join(self, guild: discord.Guild) -> None:
+        try:
+            self.tree.copy_global_to(guild=guild)
+            synced = await self.tree.sync(guild=guild)
+            logger.info("Joined %s — synced %d guild commands", guild.name, len(synced))
+        except discord.HTTPException as exc:
+            logger.error("Failed guild sync for %s: %s", guild.id, exc)
+
+
+async def main() -> None:
+    bot = ScrimBot()
+    async with bot:
+        await bot.start(bot.config.token)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
