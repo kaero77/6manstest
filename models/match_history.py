@@ -1,6 +1,8 @@
 """Persistent match result history for MMR revert."""
 
 import json
+import os
+from tempfile import NamedTemporaryFile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Optional
@@ -21,26 +23,113 @@ class MatchResult:
     # players: [{"user_id": int, "pre_mmr": int, "delta": int, "won": bool}]
 
 
+def _write_json(path: Path, value) -> None:
+    """Publish complete JSON files even if the bot stops during a write."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stream = NamedTemporaryFile(dir=path.parent, prefix=path.name + ".", delete=False)
+    temp = Path(stream.name)
+    try:
+        with stream:
+            stream.write(json.dumps(value, indent=2).encode("utf-8"))
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+
+@dataclass(frozen=True)
+class PendingResult:
+    match_id: str
+    guild_id: int
+    channel_id: int
+    winner: str
+    snapshots: dict[int, dict]
+    channels: list[int]
+
+    def __post_init__(self):
+        if (not self.match_id or not isinstance(self.match_id, str)
+                or self.winner not in ("orange", "blue")
+                or not isinstance(self.guild_id, int) or not isinstance(self.channel_id, int)
+                or not self.snapshots or len(self.snapshots) % 2
+                or not isinstance(self.channels, list)
+                or any(type(cid) is not int or cid == self.channel_id for cid in self.channels)
+                or any(not isinstance(v, dict) or not isinstance(v.get("scrim_mmr"), int)
+                       for v in self.snapshots.values())):
+            raise ValueError("Invalid pending match result. Restore the journal before starting.")
+
+
 class MatchHistoryStore:
     def __init__(self, path: Path | None = None) -> None:
         self.path = path or DATA_PATH
         self._results: list[dict] = []
+        self.journal_path = self.path.with_suffix(".pending.json")
+        self._pending: dict[str, PendingResult] = {}
         self._load()
 
     def _load(self) -> None:
+        # An unreadable journal must never look like an empty set of locks.
+        if self.journal_path.exists():
+            rows = json.loads(self.journal_path.read_text(encoding="utf-8"))
+            if not isinstance(rows, list):
+                raise ValueError("Invalid pending result journal")
+            for row in rows:
+                row["snapshots"] = {int(uid): v for uid, v in row["snapshots"].items()}
+                entry = PendingResult(**row)
+                self._check_available(entry)
+                self._pending[entry.match_id] = entry
         if self.path.exists():
-            try:
-                self._results = json.loads(self.path.read_text(encoding="utf-8"))
-            except (json.JSONDecodeError, OSError):
-                self._results = []
+            self._results = json.loads(self.path.read_text(encoding="utf-8"))
+            if not isinstance(self._results, list):
+                raise ValueError("Invalid match history")
 
     def _save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(self._results[-MAX_HISTORY:], indent=2), encoding="utf-8")
+        # Never age out evidence for a result still waiting for staff.
+        pinned = [r for r in self._results[:-MAX_HISTORY] if r["match_id"] in self._pending]
+        _write_json(self.path, pinned + self._results[-MAX_HISTORY:])
+
+    def pending_results(self) -> tuple[PendingResult, ...]:
+        return tuple(self._pending.values())
+
+    def _check_available(self, entry: PendingResult) -> None:
+        if entry.match_id in self._pending or any(
+                entry.snapshots.keys() & other.snapshots.keys() for other in self._pending.values()):
+            raise ValueError("Match or player already locked")
+
+    def begin_result(self, entry: PendingResult) -> None:
+        self._check_available(entry)
+        if self.get_result(entry.match_id) is not None:
+            raise ValueError("Match already recorded")
+        updated = {**self._pending, entry.match_id: entry}
+        _write_json(self.journal_path, [asdict(item) for item in updated.values()])
+        self._pending = updated
+
+    def release_result(self, match_id: str) -> None:
+        updated = self._pending.copy()
+        del updated[match_id]
+        _write_json(self.journal_path, [asdict(item) for item in updated.values()])
+        self._pending = updated
 
     def add_result(self, result: MatchResult) -> None:
+        if self.get_result(result.match_id) is not None:
+            raise ValueError("Duplicate match result")
         self._results.append(asdict(result))
-        self._save()
+        try:
+            self._save()
+        except OSError:
+            # A failed write must not leave a phantom commit visible to staff.
+            self._results.pop()
+            raise
+
+    def rollback_result(self, match_id: str) -> None:
+        # Re-publish the previous history even if a write failed after replace.
+        if match_id not in self._pending:
+            raise ValueError("Result has no recovery journal")
+        if self.get_result(match_id) is None:
+            self._save()
+        else:
+            self.remove_result(match_id)
 
     def get_result(self, match_id: str) -> Optional[dict]:
         for r in reversed(self._results):
@@ -80,6 +169,10 @@ class MatchHistoryStore:
         for i, r in enumerate(self._results):
             if r["match_id"] == match_id:
                 result = self._results.pop(i)
-                self._save()
+                try:
+                    self._save()
+                except OSError:
+                    self._results.insert(i, result)
+                    raise
                 return result
         return None
