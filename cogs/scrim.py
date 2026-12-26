@@ -270,8 +270,10 @@ class ScrimCog(commands.Cog):
                 logging.exception("Failed to remind missing players")
         await asyncio.sleep(max(0, deadline - asyncio.get_running_loop().time()))
         if match.state == MatchState.LOBBY_WAIT:
-            if not await self._maybe_start_team_selection(guild, match):
-                await self._cancel_waiting(guild, match, "Voice confirmation timed out.")
+            await self._maybe_start_team_selection(guild, match)
+            if match.state == MatchState.LOBBY_WAIT:
+                reason = "Voice confirmation timed out." if not match.all_ready else "Could not post the team vote."
+                await self._cancel_waiting(guild, match, reason)
 
     async def _team_select_timeout(self, guild, match_id: str) -> None:
         await asyncio.sleep(60)
@@ -304,30 +306,33 @@ class ScrimCog(commands.Cog):
         return LobbyReadyView(self, match.match_id, missing)
 
     async def _maybe_start_team_selection(self, guild: discord.Guild, match: ActiveMatch) -> bool:
-        if match.state != MatchState.LOBBY_WAIT:
-            return False
-        missing = self._sync_voice_ready(guild, match)
-        if missing:
-            return False
-
-        match.state = MatchState.TEAM_SELECT
         from views.match_views import TeamVoteView
 
-        text_ch = guild.get_channel(match.text_channel_id) if match.text_channel_id else None
-        if not isinstance(text_ch, discord.TextChannel):
-            match.state = MatchState.LOBBY_WAIT
-            return False
-        try:
-            await text_ch.send(embed=team_vote_embed(match), view=TeamVoteView(self, match.match_id))
-        except discord.HTTPException:
-            logging.exception("Could not send team selection for %s", match.match_id)
-            match.state = MatchState.LOBBY_WAIT
-            return False
-        if match.state != MatchState.TEAM_SELECT:
-            return False
-        self._cancel_timeout(match.match_id)
-        self._timeout_tasks[match.match_id] = asyncio.create_task(self._team_select_timeout(guild, match.match_id))
-        return True
+        # A voice event, a refresh and the deadline can all observe the last arrival.
+        async with match.selection_lock:
+            if match.state != MatchState.LOBBY_WAIT or self._sync_voice_ready(guild, match):
+                return False
+            text_ch = guild.get_channel(match.text_channel_id)
+            if not isinstance(text_ch, discord.TextChannel):
+                return False
+            view = TeamVoteView(self, match.match_id, match=match)
+            try:
+                message = await text_ch.send(embed=team_vote_embed(match), view=view)
+            except discord.HTTPException:
+                logging.exception("Could not send team selection for %s", match.match_id)
+                return False
+
+            if match.state != MatchState.LOBBY_WAIT or self._sync_voice_ready(guild, match):
+                view.stop()
+                try:
+                    await message.delete()
+                except discord.HTTPException:
+                    logging.exception("Could not remove obsolete vote for %s", match.match_id)
+                return False
+            match.state = MatchState.TEAM_SELECT
+            self._cancel_timeout(match.match_id)
+            self._timeout_tasks[match.match_id] = asyncio.create_task(self._team_select_timeout(guild, match.match_id))
+            return True
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:

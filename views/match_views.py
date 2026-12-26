@@ -67,12 +67,12 @@ class TeamVoteView(discord.ui.View):
     When majority is reached (or timeout fires), the winning method is executed.
     """
 
-    def __init__(self, cog: "ScrimCog", match_id: str) -> None:
+    def __init__(self, cog: "ScrimCog", match_id: str, *, match=None) -> None:
         super().__init__(timeout=60)
         self.cog = cog
         self.match_id = match_id
         self._finalized = False
-        match = self._match()
+        match = match or self._match()
         if match and any(p.party_id is not None for p in match.players):
             self.remove_item(self.vote_captains)
             self.remove_item(self.vote_choose)
@@ -94,6 +94,9 @@ class TeamVoteView(discord.ui.View):
             await interaction.response.send_message("Team selection is not active.", ephemeral=True)
             return
 
+        if option in ("choose", "captains") and any(p.party_id is not None for p in match.players):
+            await interaction.response.send_message("Parties must stay together.", ephemeral=True)
+            return
         match.team_votes[interaction.user.id] = option
 
         winner = match.get_winning_team_vote()
