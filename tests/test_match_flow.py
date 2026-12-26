@@ -73,19 +73,6 @@ class MatchFlow(IsolatedAsyncioTestCase):
         self.assertEqual(match.state, MatchState.TEAM_SELECT)
         return match
 
-    async def test_my_queue_status_is_ephemeral_and_shows_position(self):
-        player = self.cog._make_queued_player(self.members[0])
-        self.assertTrue(self.cog.channels.join(10, player)[0])
-        panel = QueuePanelView(self.cog, 10)
-        interaction = self.click(self.members[0], self.queue)
-
-        await panel.children[2].callback(interaction)
-
-        sent = interaction.response.send_message.await_args
-        self.assertTrue(sent.kwargs["ephemeral"])
-        self.assertIn("#1 of 6", sent.kwargs["embed"].description)
-        self.assertIn("MMR", sent.kwargs["embed"].description)
-
     async def test_normal_queue_join_confirms_privately_without_public_chat(self):
         panel = QueuePanelView(self.cog, 10)
         interaction = self.click(self.members[0], self.queue)

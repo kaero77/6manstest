@@ -9,7 +9,6 @@ from models.seasons import season_values
 from services.scrim_channels import format_team_list
 
 FOOTER_TEXT = "Made by Kayvee • Pyn • Caleb | SSA 6 Mans"
-BRAND_AUTHOR = "SSA 6 MANS  •  COMPETITIVE"
 COLOR_BLURPLE = 0x5865F2
 COLOR_CHARCOAL = 0x2B2D31
 COLOR_CRIMSON = 0xED4245
@@ -45,8 +44,7 @@ def apply_branding(
     *,
     footer_text: str | None = None,
 ) -> discord.Embed:
-    """Apply a consistent title line and footer to a bot embed."""
-    embed.set_author(name=f"SSA 6 MANS  •  {section.upper()}")
+    """Apply the shared credit footer without adding another heading line."""
     embed.set_footer(text=footer_text or FOOTER_TEXT)
     return embed
 

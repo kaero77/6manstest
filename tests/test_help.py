@@ -7,8 +7,9 @@ from views.help import HelpView, help_embed
 class HelpUiTests(unittest.IsolatedAsyncioTestCase):
     def test_help_topics_cover_start_queue_match_rank_and_staff(self):
         self.assertIn("/register", help_embed("start").description)
-        self.assertIn("My Queue Status", help_embed("queue").description)
-        self.assertIn("three wins", help_embed("match").description)
+        self.assertIn("wait times", help_embed("queue").description)
+        self.assertNotIn("My Queue Status", help_embed("queue").description)
+        self.assertIn("series winner", help_embed("match").description)
         self.assertIn("/leaderboard", help_embed("rank").description)
         self.assertIn("/setup validate", help_embed("staff", is_staff=True).description)
         self.assertNotIn("/setup validate", help_embed("staff", is_staff=False).description)
@@ -19,6 +20,11 @@ class HelpUiTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("party", commands)
         self.assertTrue({"join", "leave", "queue"} <= commands)
         self.assertNotIn("/party", help_embed("queue").description)
+
+    def test_queue_status_command_is_not_registered(self):
+        from cogs.scrim import ScrimCog
+
+        self.assertFalse(hasattr(ScrimCog, "handle_my_queue_status"))
 
     def test_staff_topic_is_not_offered_to_players(self):
         view = HelpView(is_staff=False)

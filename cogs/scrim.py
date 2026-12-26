@@ -65,7 +65,6 @@ from views.match_views import (
     LobbyReadyView,
     WinnerVoteView,
 )
-from views.queue_panel import build_my_queue_embed
 
 if TYPE_CHECKING:
     from queue_manager import QueueManager
@@ -994,8 +993,7 @@ class ScrimCog(commands.Cog):
 
         position = next(i for i, queued in enumerate(queue.list_players(), start=1) if queued.user_id == player.user_id)
         await interaction.response.send_message(
-            f"✅ You joined the queue: **#{position} of {queue.max_size}**. "
-            "Use **My Queue Status** on the panel to check your wait.",
+            f"✅ You joined — **#{position} of {queue.max_size}**.",
             ephemeral=True,
         )
         await self._refresh_panel(channel_id)
@@ -1032,52 +1030,6 @@ class ScrimCog(commands.Cog):
         )
         if self.queue_manager:
             await self.queue_manager.refresh_panel(channel_id)
-
-    async def handle_my_queue_status(self, interaction: discord.Interaction, panel_channel_id: int) -> None:
-        user_id = interaction.user.id
-        queue_channel_id = self.channels.user_queued_channel(user_id)
-        if queue_channel_id is not None:
-            queue = self.channels.get_queue(queue_channel_id)
-            embed = build_my_queue_embed(
-                queue_channel_id, queue.max_size, queue.list_players(), user_id
-            )
-            await interaction.response.send_message(embed=embed, ephemeral=True)
-            return
-
-        match = next((m for m in self.channels.all_active_matches() if user_id in m.all_player_ids), None)
-        if match is not None:
-            state = {
-                MatchState.LOBBY_WAIT: "Voice check — join the lobby voice channel",
-                MatchState.TEAM_SELECT: "Team selection — vote in the private match room",
-                MatchState.DRAFTING: "Captains draft — follow the pick buttons",
-                MatchState.CHOOSING: "Choose teams — pick a side in the private match room",
-                MatchState.ACTIVE: "Match in progress — continue through game result votes",
-                MatchState.VOTING: "Result voting — confirm the last game in the private match room",
-            }.get(match.state, match.state.value.replace("_", " ").title())
-            embed = discord.Embed(
-                title="Your Match Status",
-                description=f"**{state}**\nMatch `{match.match_id}`",
-                color=discord.Color.blurple(),
-            )
-            if match.text_channel_id:
-                embed.add_field(name="MATCH ROOM", value=f"<#{match.text_channel_id}>", inline=True)
-            if match.lobby_voice_id and match.state == MatchState.LOBBY_WAIT:
-                embed.add_field(name="LOBBY VOICE", value=f"<#{match.lobby_voice_id}>", inline=True)
-            apply_branding(
-                embed,
-                "PLAYER STATUS",
-                footer_text="Match status updates in your private match room.",
-            )
-            await interaction.response.send_message(embed=embed, ephemeral=True)
-            return
-
-        embed = build_my_queue_embed(
-            panel_channel_id,
-            self.channels.get_queue(panel_channel_id).max_size,
-            self.channels.get_queue(panel_channel_id).list_players(),
-            user_id,
-        )
-        await interaction.response.send_message(embed=embed, ephemeral=True)
 
     async def handle_register(self, interaction: discord.Interaction) -> None:
         guild = interaction.guild
