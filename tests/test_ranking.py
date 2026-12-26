@@ -3,9 +3,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from models.mmr import calculate_mmr_delta, team_average_mmr
 from models.achievements import unlocked_achievements
 from models.match_history import MatchHistoryStore, MatchResult
+from models.mmr import calculate_mmr_delta, team_average_mmr
 from models.player_store import PlayerProfile, PlayerStore
 from models.promotion import check_promotion_status, leaderboard_position
 from models.ranks import (
@@ -31,6 +31,25 @@ class RankCalculationTests(unittest.TestCase):
         self.assertEqual(calculate_mmr_delta(False, 1000, 1200), 7)
         self.assertEqual(calculate_mmr_delta(False, 1200, 1000), 13)
         self.assertEqual(calculate_mmr_delta(True, 1000, 1000), 10)
+
+    def test_team_strength_mmr_delta_is_symmetric_away_from_zero_floor(self):
+        for difference in range(-200, 201):
+            with self.subTest(difference=difference):
+                winner_delta = calculate_mmr_delta(True, 1000, 1000 + difference)
+                loser_delta = calculate_mmr_delta(False, 1000 + difference, 1000)
+                self.assertEqual(winner_delta, loser_delta)
+
+    def test_repeated_match_rating_changes_are_zero_sum_above_floor(self):
+        team_a = [100000, 100000, 100000]
+        team_b = [120000, 120000, 120000]
+        initial_total = sum(team_a) + sum(team_b)
+        for _ in range(100):
+            average_a = sum(team_a) / len(team_a)
+            average_b = sum(team_b) / len(team_b)
+            delta = calculate_mmr_delta(True, average_a, average_b)
+            team_a = [mmr + delta for mmr in team_a]
+            team_b = [max(0, mmr - calculate_mmr_delta(False, average_b, average_a)) for mmr in team_b]
+        self.assertEqual(sum(team_a) + sum(team_b), initial_total)
 
     def test_team_average_handles_empty_and_multiple_players(self):
         self.assertEqual(team_average_mmr([], {}), 0.0)
