@@ -1889,11 +1889,20 @@ class ScrimCog(commands.Cog):
         self.guild_store.remove_rank_role(interaction.guild.id, Rank(rank.value))
         await interaction.response.send_message(f"Removed linked role for Rank {rank.value}.", ephemeral=True)
 
-    @setup.command(name="scrimchannel", description="Enable this channel for 6-man queues")
+    @setup.command(name="scrimchannel", description="Enable 6-mans in the configured bot channel")
     @app_commands.default_permissions(manage_guild=True)
     async def setup_scrim_channel(self, interaction: discord.Interaction) -> None:
+        if interaction.channel_id != self.config.bot_channel_id:
+            await interaction.response.send_message(
+                f"This bot only runs queues in <#{self.config.bot_channel_id}>. "
+                "Set `BOT_CHANNEL_ID` and restart the bot to use a different channel.",
+                ephemeral=True,
+            )
+            return
         self.guild_store.add_scrim_channel(interaction.guild.id, interaction.channel_id)
-        await interaction.response.send_message("This channel is enabled for 6-mans.", ephemeral=True)
+        await interaction.response.send_message(
+            "The configured bot channel is enabled for 6-mans.", ephemeral=True
+        )
 
     @setup.command(name="removescrimchannel", description="Disable 6-man queues in this channel")
     @app_commands.default_permissions(manage_guild=True)
@@ -1914,7 +1923,16 @@ class ScrimCog(commands.Cog):
             embed.add_field(name="Rank Roles", value="\n".join(f"Rank {k}: <@&{v}>" for k, v in sorted(roles.items())), inline=False)
         channels = self.guild_store.list_scrim_channels(gid)
         if channels:
-            embed.add_field(name="Scrim Channels", value="\n".join(f"<#{cid}>" for cid in channels), inline=False)
+            embed.add_field(
+                name="Saved Scrim Channels",
+                value="\n".join(f"<#{cid}>" for cid in channels),
+                inline=False,
+            )
+        embed.add_field(
+            name="Active Queue Channel",
+            value=f"<#{self.config.bot_channel_id}> (the only channel enabled by the current bot policy)",
+            inline=False,
+        )
         panels = self.guild_store.all_queue_panels(gid)
         if panels:
             embed.add_field(name="Queue Panels", value="\n".join(f"<#{cid}>" for cid in panels), inline=False)
