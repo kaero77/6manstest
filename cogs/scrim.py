@@ -1228,7 +1228,6 @@ class ScrimCog(commands.Cog):
                 "`/help` - quick start and topic-by-topic guide\n"
                 "`/vote @player` - vote on an active promotion trial\n"
                 "`/join` / `/leave` - queue controls\n"
-                "`/party` - invite one or two teammates\n"
                 "`/queue` - repost the queue panel\n"
                 "`/rules` - rank and promotion rules"
             ),
@@ -1668,21 +1667,6 @@ class ScrimCog(commands.Cog):
         except Exception as e:
             await interaction.followup.send(f"Error reverting match: {e}", ephemeral=True)
             raise
-
-    @app_commands.command(name="party", description="Invite one or two teammates to queue together")
-    async def party(self, interaction: discord.Interaction, teammate: discord.Member, third: discord.Member | None = None):
-        from views.party import PartyInvite
-        members = [interaction.user, teammate] + ([third] if third else [])
-        if not self._require_scrim_channel(interaction) or not isinstance(interaction.channel, discord.TextChannel):
-            await interaction.response.send_message("Use a queue channel.", ephemeral=True)
-            return
-        if len({m.id for m in members}) != len(members) or any(m.bot for m in members):
-            await interaction.response.send_message("Choose distinct human players.", ephemeral=True)
-            return
-        view = PartyInvite(self, members)
-        view.origin = interaction
-        await interaction.response.send_message(view.summary(), view=view,
-                                                allowed_mentions=discord.AllowedMentions(users=True))
 
     @app_commands.command(name="join", description="Join the 6-man queue in this channel")
     async def join(self, interaction: discord.Interaction) -> None:
