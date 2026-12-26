@@ -340,8 +340,8 @@ class ScrimCog(commands.Cog):
             return
         if not isinstance(message.channel, discord.TextChannel) or message.guild is None:
             return
-        if self.guild_store.is_scrim_channel(message.guild.id, message.channel.id):
-            await self._refresh_panel(message.channel.id)
+        if self.queue_manager and self.guild_store.is_scrim_channel(message.guild.id, message.channel.id):
+            await self.queue_manager.refresh_panel(message.channel.id, repost=True)
 
     @commands.Cog.listener()
     async def on_voice_state_update(
@@ -988,8 +988,9 @@ class ScrimCog(commands.Cog):
         if not self._require_scrim_channel(interaction):
             await interaction.response.send_message("This channel is not enabled for 6-mans.", ephemeral=True)
             return
-        await interaction.response.send_message("Queue panel refreshed.", ephemeral=True)
-        await self._refresh_panel(interaction.channel_id)
+        await interaction.response.defer(ephemeral=True)
+        posted = self.queue_manager and await self.queue_manager.refresh_panel(interaction.channel_id, repost=True)
+        await interaction.followup.send("Queue panel refreshed." if posted else "Could not refresh the queue panel.", ephemeral=True)
 
     @app_commands.command(name="clearqueue", description="Clear the queue in this channel (admin)")
     @app_commands.default_permissions(manage_guild=True)
@@ -1124,9 +1125,9 @@ class ScrimCog(commands.Cog):
         if not isinstance(interaction.channel, discord.TextChannel) or interaction.guild is None:
             return
         self.guild_store.add_scrim_channel(interaction.guild.id, interaction.channel_id)
-        await interaction.response.send_message("Queue panel posted.", ephemeral=True)
-        if self.queue_manager:
-            await self.queue_manager.create_panel(interaction.channel)
+        await interaction.response.defer(ephemeral=True)
+        posted = self.queue_manager and await self.queue_manager.create_panel(interaction.channel)
+        await interaction.followup.send("Queue panel posted." if posted else "Could not post the queue panel.", ephemeral=True)
 
     @setup.command(name="scrimcategory", description="Category where temporary scrim channels are created")
     @app_commands.default_permissions(manage_guild=True)
