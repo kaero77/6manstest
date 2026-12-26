@@ -2,9 +2,10 @@ import sqlite3
 import tempfile
 import unittest
 import zipfile
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from scripts.data_backup import create_backup, restore_backup
+from scripts.data_backup import create_backup, prune_backups, restore_backup
 
 
 class DataBackupTests(unittest.TestCase):
@@ -43,6 +44,37 @@ class DataBackupTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Unsafe backup path"):
                 restore_backup(archive, root / "data")
             self.assertFalse((root / "outside.json").exists())
+
+    def test_prune_removes_only_expired_tool_archives(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            expired = root / "6mans-data-old.zip"
+            fresh = root / "6mans-data-fresh.zip"
+            unrelated = root / "manual-backup.zip"
+            for path in (expired, fresh, unrelated):
+                path.write_bytes(b"backup")
+            now = datetime.now(UTC)
+            old_stamp = (now - timedelta(days=31)).timestamp()
+            fresh_stamp = (now - timedelta(days=2)).timestamp()
+            expired.touch()
+            fresh.touch()
+            unrelated.touch()
+            import os
+
+            os.utime(expired, (old_stamp, old_stamp))
+            os.utime(fresh, (fresh_stamp, fresh_stamp))
+            os.utime(unrelated, (old_stamp, old_stamp))
+
+            removed = prune_backups(root, keep_days=30, now=now)
+
+            self.assertEqual(removed, [expired])
+            self.assertFalse(expired.exists())
+            self.assertTrue(fresh.exists())
+            self.assertTrue(unrelated.exists())
+
+    def test_prune_rejects_zero_day_retention(self):
+        with tempfile.TemporaryDirectory() as directory, self.assertRaisesRegex(ValueError, "at least one day"):
+            prune_backups(Path(directory), keep_days=0)
 
 
 if __name__ == "__main__":

@@ -1,11 +1,10 @@
-import asyncio
 from typing import TYPE_CHECKING
 
 import discord
 
 from models.match import MatchState, TeamSide
 from services.channel_policy import ChannelRestrictedViewMixin
-from services.embeds import draft_embed, match_ready_embed, team_vote_embed, winner_vote_embed
+from services.embeds import draft_embed, team_vote_embed
 
 if TYPE_CHECKING:
     from cogs.scrim import ScrimCog
@@ -121,9 +120,12 @@ class TeamVoteView(ChannelRestrictedViewMixin, discord.ui.View):
         for child in self.children:
             child.disabled = True
 
-        from services.team_formation import apply_balanced_teams, randomize_teams, start_captain_draft
-
-        from services.team_formation import start_choose_teams
+        from services.team_formation import (
+            apply_balanced_teams,
+            randomize_teams,
+            start_captain_draft,
+            start_choose_teams,
+        )
 
         if winner == "choose":
             start_choose_teams(match)

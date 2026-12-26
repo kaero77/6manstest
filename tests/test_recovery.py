@@ -1,11 +1,11 @@
 """Restart tests run the real write path in a disposable child process."""
 import asyncio
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
 from cogs.scrim import ScrimCog
@@ -50,8 +50,8 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.i.guild.get_channel.return_value = None
 
     async def restart(self, phase):
-        proc = await asyncio.to_thread(subprocess.run, [sys.executable, "-c", "import sys; sys.path.insert(0, 'tests'); "
-                               "from test_recovery import crash, Path; crash(Path(sys.argv[1]), sys.argv[2])", str(self.root), phase],
+        proc = await asyncio.to_thread(subprocess.run, [sys.executable, "-c", ("import sys; sys.path.insert(0, 'tests'); "
+                               "from test_recovery import crash, Path; crash(Path(sys.argv[1]), sys.argv[2])"), str(self.root), phase],
                               cwd=Path(__file__).resolve().parents[1], capture_output=True, timeout=30)
         self.assertEqual(proc.returncode, 72, proc.stderr.decode(errors="replace"))
         with self.assertLogs(level="WARNING"):

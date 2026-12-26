@@ -4,7 +4,6 @@ SSA 6 Mans — Emergency kill-switch + global command tree sync.
 
 import logging
 import os
-import sys
 
 import discord
 from discord import app_commands
@@ -48,16 +47,30 @@ class SystemControlCog(commands.Cog):
             return
         await interaction.response.defer(ephemeral=True)
 
-        self.bot.tree.clear_commands(guild=None)
-        await self.bot.tree.sync(guild=None)
-        logger.info("Global commands cleared by %s", interaction.user)
+        failures: list[str] = []
+        try:
+            self.bot.tree.clear_commands(guild=None)
+            await self.bot.tree.sync(guild=None)
+            logger.info("Global commands cleared by %s", interaction.user)
+        except (discord.HTTPException, app_commands.CommandSyncFailure):
+            logger.exception("Could not clear global commands during manual sync")
+            failures.append("global command cleanup")
 
         for guild in self.bot.guilds:
             try:
                 self.bot.tree.copy_global_to(guild=guild)
                 await self.bot.tree.sync(guild=guild)
                 logger.info("Synced to guild %s", guild.id)
-            except discord.HTTPException as exc:
-                logger.warning("Sync failed for guild %s: %s", guild.id, exc)
+            except (discord.HTTPException, app_commands.CommandSyncFailure):
+                logger.exception("Manual command sync failed for guild %s", guild.id)
+                failures.append(str(guild.id))
 
-        await interaction.followup.send("\u2705 Slash commands synced across all guilds.", ephemeral=True)
+        self.bot._guilds_synced = not failures
+        if failures:
+            failed_scope = ", ".join(failures)
+            await interaction.followup.send(
+                f"⚠️ Command sync is incomplete ({failed_scope}). Check bot logs; automatic startup sync will retry.",
+                ephemeral=True,
+            )
+        else:
+            await interaction.followup.send("✅ Slash commands synced across all guilds.", ephemeral=True)

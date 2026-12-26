@@ -4,6 +4,8 @@ import time
 
 import discord
 
+logger = logging.getLogger(__name__)
+
 
 class PartyInvite(discord.ui.View):
     def __init__(self, cog, members):
@@ -25,7 +27,7 @@ class PartyInvite(discord.ui.View):
         try:
             await self.origin.edit_original_response(content="Party invitation expired.", view=None)
         except discord.HTTPException:
-            logging.exception("Could not close expired party invitation")
+            logger.exception("Could not close expired party invitation")
 
     async def interaction_check(self, interaction):
         remaining = self.deadline - time.monotonic()
@@ -64,7 +66,7 @@ class PartyInvite(discord.ui.View):
             try:
                 self.cog.queue_manager.save_queue_roster(cid, self.cog.channels.get_queue(cid).list_players())
             except sqlite3.Error:
-                logging.exception("Could not persist party queue in %s", cid)
+                logger.exception("Could not persist party queue in %s", cid)
                 for player in players:
                     self.cog.channels.leave(cid, player.user_id)
                 error = "Queue storage is unavailable. Your party was not queued; please try again shortly."

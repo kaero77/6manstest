@@ -1,7 +1,7 @@
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
-from models.ranks import Rank, RANK_MMR
+from models.ranks import RANK_MMR, Rank
 
 
 @dataclass
@@ -10,7 +10,7 @@ class QueuedPlayer:
     display_name: str
     rank: Rank
     scrim_mmr: int | None = None
-    joined_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    joined_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     party_id: int | None = None
 
     @property
