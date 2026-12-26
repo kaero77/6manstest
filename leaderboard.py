@@ -14,6 +14,7 @@ from models.player_store import PlayerProfile
 from models.ranks import Rank
 from models.seasons import season_values
 from services.embeds import FOOTER_TEXT
+from services.channel_policy import ChannelRestrictedViewMixin
 
 STATE_PATH = Path("data/leaderboard_state.json")
 PER_PAGE = 10
@@ -103,7 +104,7 @@ def _build_leaderboard_text(
     return "\n".join(lines)
 
 
-class LeaderboardView(discord.ui.View):
+class LeaderboardView(ChannelRestrictedViewMixin, discord.ui.View):
     def __init__(
         self,
         cog: "LeaderboardCog",
@@ -115,6 +116,7 @@ class LeaderboardView(discord.ui.View):
     ) -> None:
         super().__init__(timeout=300)
         self.cog = cog
+        self.allowed_channel_id = cog.bot.config.bot_channel_id
         self.guild_id = guild_id
         self._all = all_profiles
         self.rank_value = rank_value

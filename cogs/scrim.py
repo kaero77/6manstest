@@ -54,6 +54,7 @@ from services.team_formation import (
     start_captain_draft,
 )
 from services.voice import move_team_to_voice
+from services.channel_policy import send_to_allowed_channel
 from views.match_views import (
     DraftPickView,
     LobbyReadyView,
@@ -201,11 +202,15 @@ class ScrimCog(commands.Cog):
         match.private_match_password = code
         category = resolve_category(guild, channel, self.guild_store.get_scrim_category(guild.id))
         async with AsyncExitStack() as rollback:
-            text_ch, lobby_vc = await create_lobby_channels(guild, match, category, rollback)
+            text_ch, lobby_vc = await create_lobby_channels(
+                guild, match, category, rollback, text_channel=channel
+            )
             match.text_channel_id = text_ch.id
             match.lobby_voice_id = lobby_vc.id
             self._sync_voice_ready(guild, match)
-            await text_ch.send(embed=lobby_ready_embed(match), view=self._lobby_view(match))
+            await send_to_allowed_channel(
+                text_ch, self.config.bot_channel_id, embed=lobby_ready_embed(match), view=self._lobby_view(match)
+            )
             await self._maybe_start_team_selection(guild, match)
             if match.state == MatchState.LOBBY_WAIT:
                 self._timeout_tasks[match.match_id] = asyncio.create_task(self._lobby_timeout(guild, match.match_id))
@@ -230,7 +235,7 @@ class ScrimCog(commands.Cog):
             await interaction.response.defer(ephemeral=True, thinking=True)
             if announcement:
                 try:
-                    await channel.send(announcement)
+                    await send_to_allowed_channel(channel, self.config.bot_channel_id, announcement)
                 except discord.HTTPException:
                     logging.exception("Could not announce the final join in %s", channel.id)
             await self._begin_lobby(channel, players)
@@ -239,7 +244,7 @@ class ScrimCog(commands.Cog):
             logging.exception("Lobby setup failed for queue %s", channel.id)
             message = "Lobby setup failed. Players are still queued. A queued player can press Join to retry."
             try:
-                await channel.send(message)
+                await send_to_allowed_channel(channel, self.config.bot_channel_id, message)
             except discord.HTTPException:
                 logging.exception("Failed to notify queue %s", channel.id)
         finally:
@@ -253,7 +258,9 @@ class ScrimCog(commands.Cog):
         queue = guild.get_channel(match.lobby_channel_id)
         if queue:
             try:
-                await queue.send(f"Match {match.match_id} cancelled without MMR changes. {reason}")
+                await send_to_allowed_channel(
+                    queue, self.config.bot_channel_id, f"Match {match.match_id} cancelled without MMR changes. {reason}"
+                )
             except discord.HTTPException:
                 logging.exception("Could not announce cancellation of %s", match.match_id)
 
@@ -277,7 +284,9 @@ class ScrimCog(commands.Cog):
         if missing and text:
             mentions = " ".join(f"<@{uid}>" for uid in missing)
             try:
-                await text.send(f"{mentions} Join <#{match.lobby_voice_id}> within one minute to confirm.")
+                await send_to_allowed_channel(
+                    text, self.config.bot_channel_id, f"{mentions} Join <#{match.lobby_voice_id}> within one minute to confirm."
+                )
             except discord.HTTPException:
                 logging.exception("Failed to remind missing players")
         await asyncio.sleep(max(0, deadline - asyncio.get_running_loop().time()))
@@ -329,7 +338,11 @@ class ScrimCog(commands.Cog):
                 return False
             view = TeamVoteView(self, match.match_id, match=match)
             try:
-                message = await text_ch.send(embed=team_vote_embed(match), view=view)
+                message = await send_to_allowed_channel(
+                    text_ch, self.config.bot_channel_id, embed=team_vote_embed(match), view=view
+                )
+                if message is None:
+                    return False
             except discord.HTTPException:
                 logging.exception("Could not send team selection for %s", match.match_id)
                 return False
@@ -440,9 +453,14 @@ class ScrimCog(commands.Cog):
                 voice_orange, voice_blue = await create_team_voice_channels(guild, match, category, rollback)
                 match.voice_orange_id = voice_orange.id
                 match.voice_blue_id = voice_blue.id
-                await text_ch.send(embed=match_ready_embed(match))
+                await send_to_allowed_channel(text_ch, self.config.bot_channel_id, embed=match_ready_embed(match))
                 view = WinnerVoteView(self, match.match_id)
-                await text_ch.send(embed=winner_vote_embed(match, self._votes_required(match)), view=view)
+                await send_to_allowed_channel(
+                    text_ch,
+                    self.config.bot_channel_id,
+                    embed=winner_vote_embed(match, self._votes_required(match)),
+                    view=view,
+                )
                 rollback.pop_all()
         except discord.HTTPException:
             logging.exception("Could not open team channels for %s", match.match_id)
@@ -457,7 +475,9 @@ class ScrimCog(commands.Cog):
 
         if assigned < len(match.players):
             try:
-                await text_ch.send(
+                await send_to_allowed_channel(
+                    text_ch,
+                    self.config.bot_channel_id,
                     f"Some players need to switch voice manually. Orange: <#{voice_orange.id}> "
                     f"Blue: <#{voice_blue.id}>. The lobby will stay open until the match ends.")
             except discord.HTTPException:
@@ -572,11 +592,11 @@ class ScrimCog(commands.Cog):
 
     async def _report_result_problem(self, guild, match, reason):
         message = f"Match {match.match_id}: {reason}"
-        for cid in (match.text_channel_id, match.lobby_channel_id):
+        for cid in {match.text_channel_id, match.lobby_channel_id}:
             channel = guild.get_channel(cid) if cid else None
             if channel:
                 try:
-                    await channel.send(message)
+                    await send_to_allowed_channel(channel, self.config.bot_channel_id, message)
                 except discord.HTTPException:
                     logging.exception("Could not report result problem in %s", cid)
         return message
@@ -652,10 +672,10 @@ class ScrimCog(commands.Cog):
             return fallback
         try:
             try:
-                await lobby.send(embeds=result_embeds)
+                await send_to_allowed_channel(lobby, self.config.bot_channel_id, embeds=result_embeds)
             except discord.HTTPException:
                 logging.exception("Could not publish result embed for %s", match.match_id)
-                await lobby.send(fallback)
+                await send_to_allowed_channel(lobby, self.config.bot_channel_id, fallback)
                 return fallback
 
             notices = []
@@ -668,7 +688,7 @@ class ScrimCog(commands.Cog):
             if role_notifications:
                 notices.append("\n".join(role_notifications))
             if notices:
-                await lobby.send("\n".join(notices))
+                await send_to_allowed_channel(lobby, self.config.bot_channel_id, "\n".join(notices))
             return f"{summary} Results posted in the queue channel."
         except discord.HTTPException:
             logging.exception("Discord announcement failed after saving %s", match.match_id)
@@ -709,7 +729,7 @@ class ScrimCog(commands.Cog):
             return
 
         await interaction.response.send_message(f"Joined queue ({len(queue)}/{queue.max_size}).", ephemeral=True)
-        await channel.send(announcement + ", queue is open.")
+        await send_to_allowed_channel(channel, self.config.bot_channel_id, announcement + ", queue is open.")
         await self._refresh_panel(channel_id)
 
     async def handle_queue_leave(self, interaction: discord.Interaction, channel_id: int) -> None:
@@ -786,7 +806,11 @@ class ScrimCog(commands.Cog):
             logging.exception("Could not close disputed vote %s", match_id)
         lobby = interaction.guild.get_channel(match.lobby_channel_id)
         if lobby:
-            await lobby.send(f"Staff review requested for match {match_id} in <#{match.text_channel_id}>.")
+            await send_to_allowed_channel(
+                lobby,
+                self.config.bot_channel_id,
+                f"Staff review requested for match {match_id} in <#{match.text_channel_id}>.",
+            )
 
     async def handle_winner_vote(self, interaction: discord.Interaction, match_id: str, side: TeamSide) -> None:
         match = self.channels.get_match(match_id)

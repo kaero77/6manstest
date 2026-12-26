@@ -21,7 +21,7 @@ class MatchFlow(IsolatedAsyncioTestCase):
         self.guild = MagicMock(spec=discord.Guild, id=100)
         self.queue = MagicMock(spec=discord.TextChannel, id=10, guild=self.guild)
         self.queue.name = "queue"
-        self.chat = MagicMock(spec=discord.TextChannel, id=11, guild=self.guild)
+        self.chat = self.queue
         self.lobby, self.orange, self.blue = [
             MagicMock(spec=discord.VoiceChannel, id=i, guild=self.guild) for i in (12, 13, 14)]
         self.lobby.members = []
@@ -37,7 +37,7 @@ class MatchFlow(IsolatedAsyncioTestCase):
         bot = Mock()
         bot.get_channel = self.guild.get_channel
         with patch("cogs.scrim.MatchHistoryStore", return_value=MatchHistoryStore(root / "history.json")):
-            self.cog = ScrimCog(bot, Mock(queue_size=6), players, settings, Mock())
+            self.cog = ScrimCog(bot, Mock(queue_size=6, bot_channel_id=10), players, settings, Mock())
         self.cog.rank_roles_store.find_tier.return_value = None
         self.cog.rank_roles_store.all_tier_role_ids.return_value = set()
         for m in self.members:
@@ -85,8 +85,9 @@ class MatchFlow(IsolatedAsyncioTestCase):
         self.assertEqual(match.state, MatchState.DONE)
         self.assertFalse(self.cog._timeout_tasks)
         self.assertFalse(self.cog.channels.all_active_matches())
-        for ch in [self.lobby, self.orange, self.blue, self.chat]:
+        for ch in [self.lobby, self.orange, self.blue]:
             ch.delete.assert_awaited_once()
+        self.queue.delete.assert_not_awaited()
         saved = MatchHistoryStore(self.cog.match_history.path).get_result(match.match_id)
         self.assertEqual({r["user_id"] for r in saved["players"] if r["won"]},
                          {p.user_id for p in match.team_orange})
@@ -102,7 +103,7 @@ class MatchFlow(IsolatedAsyncioTestCase):
         self.members[1].move_to.assert_awaited_once()
         self.members[2].move_to.assert_not_awaited()
         self.lobby.delete.assert_not_awaited()
-        self.assertIn("manually", self.chat.send.await_args.args[0])
+        self.assertIn("manually", self.chat.send.await_args.kwargs["content"])
         self.assertEqual(match.state, MatchState.VOTING)
         await self.cog._cancel_match(self.guild, match)
         self.lobby.delete.assert_awaited_once()
@@ -140,8 +141,8 @@ class MatchFlow(IsolatedAsyncioTestCase):
         with self.assertLogs(level="ERROR"):
             for m in self.members[:4]:
                 await result.blue_won.callback(self.click(m, self.chat))
-        self.assertIn("/matchhistory", self.queue.send.await_args.args[0])
-        self.assertIn(match.match_id, self.queue.send.await_args.args[0])
+        self.assertIn("/matchhistory", self.queue.send.await_args.kwargs["content"])
+        self.assertIn(match.match_id, self.queue.send.await_args.kwargs["content"])
         await result.blue_won.callback(self.click(self.members[4], self.chat))
         self.assertEqual(len(self.cog.match_history.recent_results()), 1)
         self.assertEqual(self.queue.send.await_count, 2)

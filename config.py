@@ -11,6 +11,7 @@ class Config:
     token: str
     dev_guild_id: int | None
     queue_size: int
+    bot_channel_id: int
 
 
 def load_config() -> Config:
@@ -25,8 +26,13 @@ def load_config() -> Config:
     if queue_size < 2 or queue_size % 2 != 0:
         raise ValueError("QUEUE_SIZE must be an even number >= 2")
 
+    bot_channel_id = int(os.getenv("BOT_CHANNEL_ID", "1513937364106477650"))
+    if bot_channel_id <= 0:
+        raise ValueError("BOT_CHANNEL_ID must be a positive Discord channel ID")
+
     return Config(
         token=token,
         dev_guild_id=dev_guild_id,
         queue_size=queue_size,
+        bot_channel_id=bot_channel_id,
     )

@@ -3,6 +3,7 @@ import logging
 from pathlib import Path
 
 import discord
+from discord import app_commands
 from discord.ext import commands
 
 from leaderboard import LeaderboardCog
@@ -20,13 +21,28 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("scrim-bot")
 
 
+class ChannelRestrictedCommandTree(app_commands.CommandTree):
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        allowed_channel_id = self.client.config.bot_channel_id
+        if interaction.channel_id == allowed_channel_id:
+            return True
+        if not interaction.response.is_done():
+            if interaction.type == discord.InteractionType.autocomplete:
+                await interaction.response.autocomplete([])
+            else:
+                await interaction.response.send_message(
+                    f"This bot is restricted to <#{allowed_channel_id}>.", ephemeral=True
+                )
+        return False
+
+
 class ScrimBot(commands.Bot):
     def __init__(self) -> None:
         intents = discord.Intents.default()
         intents.members = True
         intents.guilds = True
         intents.voice_states = True
-        super().__init__(command_prefix="!", intents=intents)
+        super().__init__(command_prefix="!", intents=intents, tree_cls=ChannelRestrictedCommandTree)
         self.config = load_config()
         self.store = PlayerStore(Path("data/players.json"))
         self.guild_store = GuildStore(Path("data/guilds.json"))
@@ -83,7 +99,8 @@ class ScrimBot(commands.Bot):
 
         for gid in self.guild_store.all_guild_ids():
             for ch_id in self.guild_store.get_ping_buttons(gid):
-                self.add_view(QueuePingView(self.scrim_cog, ch_id))
+                if ch_id == self.config.bot_channel_id:
+                    self.add_view(QueuePingView(self.scrim_cog, ch_id))
 
         if self.queue_manager is not None:
             await self.queue_manager.restore_all_panels()

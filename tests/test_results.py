@@ -18,6 +18,7 @@ class Results(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.cog = object.__new__(ScrimCog)
         self.cog.channels = ChannelQueueManager()
+        self.cog.config = MagicMock(bot_channel_id=10)
         self.m = ActiveMatch("game", 10, [QueuedPlayer(i, str(i), Rank.A) for i in range(6)])
         self.m.state = MatchState.VOTING
         self.cog.channels.store_match(self.m)
