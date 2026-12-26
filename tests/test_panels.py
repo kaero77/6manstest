@@ -13,6 +13,7 @@ class Panels(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         cog = Mock()
         cog.channels = ChannelQueueManager()
+        cog.config.bot_channel_id = 10
         cog.guild_store.get_ping_button.return_value = {"role_id": 42}
         self.channel = MagicMock(spec=discord.TextChannel)
         self.channel.id = 10
@@ -78,4 +79,10 @@ class Panels(unittest.IsolatedAsyncioTestCase):
     async def test_disabled_channel_not_restored(self):
         self.manager.cog.guild_store.is_scrim_channel.return_value = False
         self.assertFalse(await self.manager.refresh_panel(10))
+        self.channel.send.assert_not_awaited()
+
+    async def test_panel_refresh_is_blocked_outside_bot_channel(self):
+        self.manager.cog.config.bot_channel_id = 1513937364106477650
+        self.assertFalse(await self.manager.refresh_panel(10))
+        self.old.edit.assert_not_awaited()
         self.channel.send.assert_not_awaited()

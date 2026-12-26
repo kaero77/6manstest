@@ -10,6 +10,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from services.embeds import FOOTER_TEXT
+from services.channel_policy import ChannelRestrictedViewMixin, send_to_allowed_channel
 
 if TYPE_CHECKING:
     from cogs.scrim import ScrimCog
@@ -30,13 +31,14 @@ def _cooldown_remaining(channel_id: int, cooldown_sec: int) -> Optional[int]:
 
 # ── Persistent View ────────────────────────────────────────────────
 
-class QueuePingView(discord.ui.View):
+class QueuePingView(ChannelRestrictedViewMixin, discord.ui.View):
     """Persistent single-button view: pings the configured rank role on click."""
 
     def __init__(self, cog: "ScrimCog", channel_id: int) -> None:
         super().__init__(timeout=None)
         self.cog = cog
         self.channel_id = channel_id
+        self.allowed_channel_id = cog.config.bot_channel_id
 
         btn = discord.ui.Button(
             label="\U0001f514 Ping Queue",
@@ -102,7 +104,7 @@ class PingPanelCog(commands.Cog):
 
         scrim_cog.guild_store.set_ping_button(guild.id, interaction.channel_id, role_to_ping.id, cooldown_seconds)
         view = QueuePingView(scrim_cog, interaction.channel_id)
-        await interaction.channel.send(view=view)
+        await send_to_allowed_channel(interaction.channel, scrim_cog.config.bot_channel_id, view=view)
         self.bot.add_view(view)
 
         await interaction.response.send_message(

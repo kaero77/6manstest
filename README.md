@@ -112,5 +112,8 @@ python bot.py
 | `DISCORD_TOKEN` | Bot token |
 | `GUILD_ID` | Server ID (slash commands sync here) |
 | `QUEUE_SIZE` | Players per match (default 6) |
+| `BOT_CHANNEL_ID` | Only channel where bot commands and public messages are allowed (default `1513937364106477650`) |
+
+The bot is restricted to the configured `BOT_CHANNEL_ID`. Slash commands and persistent buttons used elsewhere are rejected, queue panels in other channels are not restored, and match chat stays in the allowed channel. Match voice channels can still be created and managed.
 
 Guild config (roles, channels) is stored in `data/guild.json`. Player data in `data/players.json`.
