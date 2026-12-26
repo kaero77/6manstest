@@ -614,6 +614,25 @@ class ScrimCog(commands.Cog):
         ranks = {player.rank.value for player in match.players}
         return ranks.pop() if len(ranks) == 1 else "Q"
 
+    def _reserve_match_code(self, guild: discord.Guild, match: ActiveMatch) -> None:
+        # Keep selection and reservation synchronous across all queues on this bot.
+        if match.private_match_name:
+            return
+        prefix = self._queue_prefix(guild, match)
+        used = {
+            int(code[1:])
+            for other in self.channels.all_active_matches()
+            for code in (other.private_match_name, other.private_match_password)
+            if code and code.startswith(prefix) and len(code) == 7 and code[1:].isdecimal()
+        }
+        # Pick an index in the free numbers, then skip the occupied slots.
+        number = secrets.randbelow(1_000_000 - len(used))
+        for taken in sorted(used):
+            if taken > number:
+                break
+            number += 1
+        match.private_match_name = match.private_match_password = f"{prefix}{number:06d}"
+
     async def _finalize_teams_and_create_channels(self, guild: discord.Guild, match: ActiveMatch) -> None:
         match.state = MatchState.ACTIVE
         queue_ch = guild.get_channel(match.lobby_channel_id)
@@ -637,13 +656,7 @@ class ScrimCog(commands.Cog):
                 match.voice_orange_id = voice_orange.id
                 match.voice_blue_id = voice_blue.id
                 await send_to_allowed_channel(text_ch, match.text_channel_id, embed=match_ready_embed(match))
-                prefix = self._queue_prefix(guild, match)
-                used = {other.private_match_name for other in self.channels.all_active_matches()}
-                code = f"{prefix}{secrets.randbelow(1000):03d}"
-                if code in used:
-                    codes = (f"{prefix}{n:03d}" for n in range(1000))
-                    code = secrets.choice([candidate for candidate in codes if candidate not in used])
-                match.private_match_name = match.private_match_password = code
+                self._reserve_match_code(guild, match)
                 await send_to_allowed_channel(text_ch, match.text_channel_id, embed=private_match_embed(match))
                 view = WinnerVoteView(self, match.match_id)
                 await send_to_allowed_channel(

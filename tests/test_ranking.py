@@ -77,6 +77,22 @@ class PlayerProgressionTests(unittest.TestCase):
         self.assertEqual((profile.career_games, profile.career_wins, profile.career_losses), (1, 1, 0))
         self.assertEqual((profile.season_games, profile.season_wins, profile.season_losses), (1, 1, 0))
 
+    def test_season_high_survives_losses_reload_revert_and_quarter_change(self):
+        self.store.rank_check(5, 1250, Rank.D)
+        self.store.record_game(5, True, mmr_delta=10)
+        self.store.record_game(5, False, mmr_delta=13)
+        store = PlayerStore(self.path)
+        self.assertEqual(store.get(5).season_peak_mmr, 1260)
+        before = store.snapshot(5)
+        store.adjust_mmr(5, 100)
+        self.assertEqual(store.get(5).season_peak_mmr, 1347)
+        store.restore_snapshot(5, before)
+        self.assertEqual(store.get(5).season_peak_mmr, 1260)
+        store.get(5).season_key = "2020-Q1"
+        profile = store.record_game(5, False, mmr_delta=10)
+        self.assertEqual(profile.season_peak_mmr, 1247)
+        self.assertEqual(profile.peak_mmr, 1260)
+
     def test_peak_persists_and_legacy_profiles_migrate(self):
         self.path.write_text(json.dumps({"5": {"rank": "C", "scrim_mmr": 1450, "games_played": 9, "wins": 5, "losses": 4}}), encoding="utf-8")
         migrated = PlayerStore(self.path).get(5)
