@@ -139,6 +139,7 @@ async def create_team_voice_channels(
     guild: discord.Guild,
     match: ActiveMatch,
     category: discord.CategoryChannel | None,
+    rollback: AsyncExitStack,
 ) -> tuple[discord.VoiceChannel, discord.VoiceChannel]:
     orange_ids = {p.user_id for p in match.team_orange}
     blue_ids = {p.user_id for p in match.team_blue}
@@ -150,12 +151,14 @@ async def create_team_voice_channels(
         overwrites=build_team_voice_overwrites(guild, orange_ids, blue_ids),
         reason="6-man orange team",
     )
+    rollback.push_async_callback(_discard_lobby_channel, orange)
     blue = await guild.create_voice_channel(
         f"{prefix}-blue-{number}",
         category=category,
         overwrites=build_team_voice_overwrites(guild, blue_ids, orange_ids),
         reason="6-man blue team",
     )
+    rollback.push_async_callback(_discard_lobby_channel, blue)
     return orange, blue
 
 

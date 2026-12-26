@@ -24,7 +24,7 @@ class LobbyTests(unittest.IsolatedAsyncioTestCase):
         self.channel.name = "queue"
         self.guild = self.channel.guild = MagicMock(spec=discord.Guild)
         self.guild.get_channel.return_value = None
-        self.text = self.guild.create_text_channel.return_value
+        self.text = self.guild.create_text_channel.return_value = MagicMock(spec=discord.TextChannel)
         self.voice = self.guild.create_voice_channel.return_value
         self.text.send = AsyncMock()
         self.text.delete = AsyncMock()
@@ -122,3 +122,112 @@ class LobbyTests(unittest.IsolatedAsyncioTestCase):
         with self.assertLogs(level="ERROR"):
             await self.join()
         self.assertEqual(len(self.manager.get_matches_for_channel(10)), 1)
+
+    async def test_missing_voice_warning_and_expiry(self):
+        from unittest.mock import patch
+        await self.join()
+        match, = self.manager.get_matches_for_channel(10)
+        self.cog._cancel_timeout(match.match_id)
+        match.text_channel_id = 15
+        match.lobby_voice_id = 16
+        voice = MagicMock(spec=discord.VoiceChannel)
+        voice.members = [Mock(id=1)]
+        self.guild.get_channel.side_effect = {10: self.channel, 15: self.text, 16: voice}.get
+        with patch("cogs.scrim.asyncio.sleep", new_callable=AsyncMock):
+            task = asyncio.create_task(self.cog._lobby_timeout(self.guild, match.match_id))
+            self.cog._timeout_tasks[match.match_id] = task
+            await task
+        warning = self.text.send.await_args.args[0]
+        self.assertNotIn("<@1>", warning)
+        self.assertIn("<@2>", warning)
+        self.assertFalse(self.manager.all_active_matches())
+        self.assertFalse(self.cog._timeout_tasks)
+        voice.delete.assert_awaited_once()
+
+    async def test_decline_requires_membership(self):
+        await self.join()
+        match, = self.manager.get_matches_for_channel(10)
+        self.interaction.user.id = 88
+        await self.cog.handle_decline(self.interaction, match.match_id)
+        self.assertTrue(self.manager.all_active_matches())
+        self.interaction.user.id = 1
+        self.interaction.guild = self.guild
+        await self.cog.handle_decline(self.interaction, match.match_id)
+        self.assertFalse(self.manager.all_active_matches())
+
+    async def test_second_team_channel_failure(self):
+        await self.join()
+        match, = self.manager.get_matches_for_channel(10)
+        match.team_orange, match.team_blue = self.players[:3], self.players[3:]
+        match.text_channel_id, match.lobby_voice_id = 15, 16
+        self.guild.get_channel.side_effect = {10: self.channel, 15: self.text, 16: self.voice}.get
+        orange = MagicMock(spec=discord.VoiceChannel)
+        self.guild.create_voice_channel.side_effect = [orange, self.error]
+        with self.assertLogs(level="ERROR"):
+            await self.cog._finalize_teams_and_create_channels(self.guild, match)
+        orange.delete.assert_awaited_once()
+        self.text.delete.assert_awaited_once()
+        self.assertFalse(self.manager.all_active_matches())
+
+    async def ready_lobby(self):
+        await self.join()
+        match, = self.manager.get_matches_for_channel(10)
+        match.text_channel_id, match.lobby_voice_id = 15, 16
+        voice = MagicMock(spec=discord.VoiceChannel)
+        voice.members = [Mock(id=p.user_id) for p in match.players]
+        self.guild.get_channel.side_effect = {10: self.channel, 15: self.text, 16: voice}.get
+        self.text.send.reset_mock()
+        return match, voice
+
+    async def test_simultaneous_voice_checks_open_one_vote(self):
+        match, _ = await self.ready_lobby()
+        async def delayed(**kwargs):
+            await asyncio.sleep(0)
+        self.text.send.side_effect = delayed
+        opened = await asyncio.gather(*(self.cog._maybe_start_team_selection(self.guild, match) for _ in range(3)))
+        self.assertEqual(sum(opened), 1)
+        self.text.send.assert_awaited_once()
+        self.assertIn(match.match_id, self.cog._timeout_tasks)
+
+    async def test_departure_while_sending_vote_keeps_lobby_timer(self):
+        match, voice = await self.ready_lobby()
+        timer = self.cog._timeout_tasks[match.match_id]
+        message = AsyncMock()
+        async def departure(**kwargs):
+            voice.members.pop()
+            return message
+        self.text.send.side_effect = departure
+        self.assertFalse(await self.cog._maybe_start_team_selection(self.guild, match))
+        self.assertIs(self.cog._timeout_tasks[match.match_id], timer)
+        message.delete.assert_awaited_once()
+
+    async def test_failed_vote_after_cancel_cannot_resurrect_match(self):
+        from models.match import MatchState
+        match, _ = await self.ready_lobby()
+        async def cancel(**kwargs):
+            await self.cog._cancel_match(self.guild, match)
+            raise self.error
+        self.text.send.side_effect = cancel
+        with self.assertLogs(level="ERROR"):
+            self.assertFalse(await self.cog._maybe_start_team_selection(self.guild, match))
+        self.assertEqual(match.state, MatchState.DONE)
+        self.assertFalse(self.cog._timeout_tasks)
+
+    async def test_deadline_retries_inflight_vote_failure(self):
+        from unittest.mock import patch
+        match, _ = await self.ready_lobby()
+        self.cog._cancel_timeout(match.match_id)
+        started, release = asyncio.Event(), asyncio.Event()
+        async def interrupted(**kwargs):
+            started.set()
+            await release.wait()
+            raise self.error
+        self.text.send.side_effect = interrupted
+        with self.assertLogs(level="ERROR"), patch("cogs.scrim.asyncio.sleep", new_callable=AsyncMock):
+            first = asyncio.create_task(self.cog._maybe_start_team_selection(self.guild, match))
+            await asyncio.wait_for(started.wait(), 2)
+            deadline = asyncio.create_task(self.cog._lobby_timeout(self.guild, match.match_id))
+            release.set()
+            await asyncio.wait_for(asyncio.gather(first, deadline), 2)
+        self.assertEqual(self.text.send.await_count, 2)
+        self.assertFalse(self.manager.all_active_matches())
