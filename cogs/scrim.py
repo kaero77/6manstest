@@ -959,6 +959,7 @@ class ScrimCog(commands.Cog):
             await interaction.response.send_message("Choose distinct human players.", ephemeral=True)
             return
         view = PartyInvite(self, members)
+        view.origin = interaction
         await interaction.response.send_message(view.summary(), view=view,
                                                 allowed_mentions=discord.AllowedMentions(users=True))
 

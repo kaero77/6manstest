@@ -55,3 +55,42 @@ class Parties(unittest.IsolatedAsyncioTestCase):
         await invite.accept.callback(interaction)
         cog.channels.join_party.assert_not_called()
         self.assertEqual(invite.accepted, {1, 2})
+
+    async def test_deadline_is_fixed_and_removes_controls(self):
+        from views.party import PartyInvite
+        from unittest.mock import AsyncMock, patch
+        with patch("views.party.time") as clock:
+            clock.monotonic.return_value = 10
+            invite = PartyInvite(Mock(), [Mock(id=1), Mock(id=2)])
+            invite.origin = AsyncMock()
+            interaction = Mock()
+            interaction.user.id = 2
+            interaction.response = AsyncMock()
+            clock.monotonic.return_value = 97
+            self.assertTrue(await invite.interaction_check(interaction))
+            self.assertEqual(invite.timeout, 3)
+            clock.monotonic.return_value = 100
+            self.assertFalse(await invite.interaction_check(interaction))
+            await invite.on_timeout()
+            invite.origin.edit_original_response.assert_awaited_once_with(
+                content="Party invitation expired.", view=None)
+
+    async def test_last_accept_rechecks_queue_and_closes_invite(self):
+        from views.party import PartyInvite
+        from unittest.mock import AsyncMock
+        cog = Mock()
+        cog._opening = set()
+        cog.channels = self.q
+        cog._make_queued_player.side_effect = self.ps[:2]
+        members = [Mock(id=i) for i in range(2)]
+        invite = PartyInvite(cog, members)
+        interaction = Mock()
+        interaction.guild.get_member.side_effect = members
+        interaction.channel_id = 10
+        interaction.user.id = 1
+        interaction.response = AsyncMock()
+        self.q.join(11, self.ps[0])
+        await invite.accept.callback(interaction)
+        self.assertFalse(await invite.interaction_check(interaction))
+        self.assertFalse(self.q.get_queue(10))
+        self.assertEqual(self.q.user_queued_channel(0), 11)

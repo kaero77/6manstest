@@ -1,20 +1,36 @@
+import logging
+import time
+
 import discord
 
 
 class PartyInvite(discord.ui.View):
     def __init__(self, cog, members):
         super().__init__(timeout=90)
+        self.deadline = time.monotonic() + 90
+        self.origin = None
         self.cog = cog
         self.ids = [m.id for m in members]
         self.accepted = {self.ids[0]}
 
     def summary(self):
         players = " ".join(f"<@{uid}>" for uid in self.ids)
-        return (f"{players} Party invite ({len(self.accepted)}/{len(self.ids)} accepted). "
+        return (f"{players} Party invite. Everyone must accept. "
                 "Accept within 90 seconds. Leaving removes the entire party from the queue.")
 
+    async def on_timeout(self):
+        if self.origin is None:
+            return
+        try:
+            await self.origin.edit_original_response(content="Party invitation expired.", view=None)
+        except discord.HTTPException:
+            logging.exception("Could not close expired party invitation")
+
     async def interaction_check(self, interaction):
-        if interaction.user.id in self.ids and not self.is_finished():
+        remaining = self.deadline - time.monotonic()
+        if remaining > 0 and interaction.user.id in self.ids and not self.is_finished():
+            # discord.py restarts the view timeout after each accepted interaction.
+            self.timeout = remaining
             return True
         await interaction.response.send_message("This invitation is unavailable to you.", ephemeral=True)
         return False
@@ -31,7 +47,7 @@ class PartyInvite(discord.ui.View):
             return
         self.accepted.add(interaction.user.id)
         if len(self.accepted) < len(self.ids):
-            await interaction.response.edit_message(content=self.summary(), view=self)
+            await interaction.response.send_message("Accepted. Waiting for the remaining teammate.", ephemeral=True)
             return
         self.stop()
         cid = interaction.channel_id
