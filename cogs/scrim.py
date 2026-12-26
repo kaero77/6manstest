@@ -450,10 +450,19 @@ class ScrimCog(commands.Cog):
             await self._cancel_waiting(guild, match, "Discord could not complete team setup.")
             return
 
-        await move_team_to_voice(guild, {p.user_id for p in match.team_orange}, voice_orange)
-        await move_team_to_voice(guild, {p.user_id for p in match.team_blue}, voice_blue)
+        assigned = 0
+        for team, destination in ((match.team_orange, voice_orange), (match.team_blue, voice_blue)):
+            assigned += await move_team_to_voice(
+                guild, {p.user_id for p in team}, destination, lobby_id=match.lobby_voice_id)
 
-        if match.lobby_voice_id:
+        if assigned < len(match.players):
+            try:
+                await text_ch.send(
+                    f"Some players need to switch voice manually. Orange: <#{voice_orange.id}> "
+                    f"Blue: <#{voice_blue.id}>. The lobby will stay open until the match ends.")
+            except discord.HTTPException:
+                logging.exception("Could not announce manual voice moves for %s", match.match_id)
+        elif match.lobby_voice_id:
             lobby_vc = guild.get_channel(match.lobby_voice_id)
             if lobby_vc:
                 try:

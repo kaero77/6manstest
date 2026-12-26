@@ -1,0 +1,131 @@
+import asyncio
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import IsolatedAsyncioTestCase
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
+
+import discord
+
+from cogs.scrim import ScrimCog
+from models.guild_store import GuildStore
+from models.match import MatchState
+from models.match_history import MatchHistoryStore
+from models.player_store import PlayerStore
+from models.ranks import Rank
+from views.queue_panel import QueuePanelView
+
+
+class MatchFlow(IsolatedAsyncioTestCase):
+    def setUp(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.guild = MagicMock(spec=discord.Guild, id=100)
+        self.queue = MagicMock(spec=discord.TextChannel, id=10, guild=self.guild)
+        self.queue.name = "queue"
+        self.chat = MagicMock(spec=discord.TextChannel, id=11, guild=self.guild)
+        self.lobby, self.orange, self.blue = [
+            MagicMock(spec=discord.VoiceChannel, id=i, guild=self.guild) for i in (12, 13, 14)]
+        self.lobby.members = []
+        self.guild.create_text_channel.return_value = self.chat
+        self.guild.create_voice_channel.side_effect = [self.lobby, self.orange, self.blue]
+        channels = [self.queue, self.chat, self.lobby, self.orange, self.blue]
+        self.guild.get_channel.side_effect = {ch.id: ch for ch in channels}.get
+        self.members = [MagicMock(spec=discord.Member, id=i, guild=self.guild) for i in range(1, 7)]
+        self.guild.get_member.side_effect = {m.id: m for m in self.members}.get
+        players = PlayerStore(root / "players.json")
+        settings = GuildStore(root / "guilds.json")
+        settings.add_scrim_channel(100, 10)
+        bot = Mock()
+        bot.get_channel = self.guild.get_channel
+        with patch("cogs.scrim.MatchHistoryStore", return_value=MatchHistoryStore(root / "history.json")):
+            self.cog = ScrimCog(bot, Mock(queue_size=6), players, settings, Mock())
+        self.cog.rank_roles_store.find_tier.return_value = None
+        self.cog.rank_roles_store.all_tier_role_ids.return_value = set()
+        for m in self.members:
+            m.display_name = str(m.id)
+            m.roles = []
+            players.rank_check(m.id, 1800, Rank.A)
+
+    async def asyncTearDown(self):
+        tasks = list(self.cog._timeout_tasks.values())
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    def click(self, member, channel):
+        return Mock(user=member, channel=channel, channel_id=channel.id, guild=self.guild,
+                    response=AsyncMock(is_done=Mock(return_value=True)), followup=AsyncMock())
+
+    async def ready(self):
+        panel = QueuePanelView(self.cog, 10)
+        for member in self.members:
+            await panel.children[0].callback(self.click(member, self.queue))
+        match, = self.cog.channels.all_active_matches()
+        self.assertEqual(match.state, MatchState.LOBBY_WAIT)
+        for member in self.members:
+            member.voice.channel = self.lobby
+            self.lobby.members.append(member)
+            await self.cog.on_voice_state_update(member, Mock(channel=None), member.voice)
+        self.assertEqual(match.state, MatchState.TEAM_SELECT)
+        return match
+
+    async def choose_balance(self):
+        vote = self.chat.send.await_args.kwargs["view"]
+        for member in self.members[:4]:
+            await vote.vote_balance.callback(self.click(member, self.chat))
+
+    async def test_six_players_through_result_and_cleanup(self):
+        match = await self.ready()
+        await self.choose_balance()
+        self.assertEqual(match.state, MatchState.VOTING)
+        for m in self.members:
+            m.move_to.assert_awaited_once()
+        result = self.chat.send.await_args.kwargs["view"]
+        for m in self.members[:4]:
+            await result.orange_won.callback(self.click(m, self.chat))
+        self.assertEqual(match.state, MatchState.DONE)
+        self.assertFalse(self.cog._timeout_tasks)
+        self.assertFalse(self.cog.channels.all_active_matches())
+        for ch in [self.lobby, self.orange, self.blue, self.chat]:
+            ch.delete.assert_awaited_once()
+        saved = MatchHistoryStore(self.cog.match_history.path).get_result(match.match_id)
+        self.assertEqual({r["user_id"] for r in saved["players"] if r["won"]},
+                         {p.user_id for p in match.team_orange})
+        self.assertTrue(all(self.cog.store.get(m.id).career_games == 1 for m in self.members))
+
+    async def test_failed_moves_leave_lobby_open_and_respect_other_calls(self):
+        match = await self.ready()
+        self.members[0].voice.channel = Mock(id=999)
+        self.members[1].move_to.side_effect = discord.Forbidden(Mock(status=403, reason="no"), "move")
+        self.members[2].voice = None
+        await self.choose_balance()
+        self.members[0].move_to.assert_not_awaited()
+        self.members[1].move_to.assert_awaited_once()
+        self.members[2].move_to.assert_not_awaited()
+        self.lobby.delete.assert_not_awaited()
+        self.assertIn("manually", self.chat.send.await_args.args[0])
+        self.assertEqual(match.state, MatchState.VOTING)
+        await self.cog._cancel_match(self.guild, match)
+        self.lobby.delete.assert_awaited_once()
+        self.assertFalse(self.cog.match_history.recent_results())
+
+    async def test_manual_selection_and_disputed_result(self):
+        match = await self.ready()
+        vote = self.chat.send.await_args.kwargs["view"]
+        for member in self.members[:4]:
+            click = self.click(member, self.chat)
+            await vote.vote_choose.callback(click)
+        self.assertEqual(match.state, MatchState.CHOOSING)
+        sides = click.response.edit_message.await_args.kwargs["view"]
+        for index, member in enumerate(self.members):
+            button = sides.orange if index < 3 else sides.blue
+            await button.callback(self.click(member, self.chat))
+        self.assertEqual(match.state, MatchState.VOTING)
+        result = self.chat.send.await_args.kwargs["view"]
+        await result.dispute.callback(self.click(self.members[0], self.chat))
+        self.assertEqual(match.state, MatchState.DISPUTED)
+        self.assertFalse(self.cog.match_history.recent_results())
+        staff = self.click(self.members[0], self.chat)
+        await self.cog.force_end.callback(self.cog, staff, Mock(value="blue"))
+        self.assertEqual(match.state, MatchState.DONE)
+        self.assertEqual(self.cog.store.get(6).career_wins, 1)
+        self.assertEqual(self.cog.store.get(1).career_losses, 1)
