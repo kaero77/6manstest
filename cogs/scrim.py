@@ -1020,9 +1020,10 @@ class ScrimCog(commands.Cog):
             return
         await interaction.response.defer(ephemeral=True)
         try:
+            match_id = match_id.strip().lower()
             result = self.match_history.get_result(match_id)
-            if result is None:
-                await interaction.followup.send(f"No match found with ID `{match_id}`.", ephemeral=True)
+            if result is None or result.get("guild_id") != interaction.guild.id:
+                await interaction.followup.send("No matching result in this server.", ephemeral=True)
                 return
             if self.match_history.has_later_player_results(match_id):
                 await interaction.followup.send(
@@ -1032,46 +1033,52 @@ class ScrimCog(commands.Cog):
                 return
 
             guild = interaction.guild
-            if guild is None:
+            ids = [p["user_id"] for p in result["players"]]
+            if any(self.channels.user_in_active_match(uid) or
+                   self.channels.user_queued_channel(uid) is not None for uid in ids):
+                await interaction.followup.send(
+                    "Wait until the affected players are out of queues and active matches.", ephemeral=True)
                 return
 
-            for p in result["players"]:
-                uid = p["user_id"]
-                profile = self.store.get(uid)
-                snapshot = p.get("pre_profile")
-                if snapshot:
-                    self.store.restore_snapshot(uid, snapshot)
-                    profile = self.store.get(uid)
-                else:
-                    # Legacy match-history entries did not store a complete snapshot.
-                    inverse_delta = -p["delta"] if p["won"] else p["delta"]
-                    self.store.set_mmr(uid, profile.effective_mmr + inverse_delta)
-                    profile.games_played = max(0, profile.games_played - 1)
-                    profile.career_games = max(0, profile.career_games - 1)
-                    if profile.season_key == current_season_key():
-                        profile.season_games = max(0, profile.season_games - 1)
-                    if p["won"]:
-                        profile.wins = max(0, profile.wins - 1)
-                        profile.career_wins = max(0, profile.career_wins - 1)
-                        if profile.season_key == current_season_key():
-                            profile.season_wins = max(0, profile.season_wins - 1)
-                    else:
-                        profile.losses = max(0, profile.losses - 1)
-                        profile.career_losses = max(0, profile.career_losses - 1)
-                        if profile.season_key == current_season_key():
-                            profile.season_losses = max(0, profile.season_losses - 1)
-                    if profile.rank not in {Rank.S, Rank.X}:
-                        profile.rank = mmr_to_rank(profile.effective_mmr) if profile.rank else None
+            # Prepare every snapshot before writing, with no Discord awaits in between.
+            snapshots = {}
+            for entry in result["players"]:
+                uid = entry["user_id"]
+                snapshot = entry.get("pre_profile")
+                if not snapshot:
+                    # Older entries recorded MMR but lacked a complete player snapshot.
+                    snapshot = self.store.snapshot(uid)
+                    inverse = -entry["delta"] if entry["won"] else entry["delta"]
+                    previous = max(0, entry.get("pre_mmr", snapshot["scrim_mmr"] + inverse))
+                    outcome = "wins" if entry["won"] else "losses"
+                    fields = ["games_played", "career_games", outcome, "career_" + outcome]
+                    if snapshot["season_key"] == current_season_key():
+                        fields.extend(["season_games", "season_" + outcome])
+                        snapshot["season_mmr_delta"] += previous - snapshot["scrim_mmr"]
+                    for key in fields:
+                        snapshot[key] = max(0, snapshot[key] - 1)
+                    snapshot["scrim_mmr"] = previous
+                    if snapshot["rank"] not in (None, Rank.S.value, Rank.X.value):
+                        snapshot["rank"] = mmr_to_rank(previous).value
+                snapshots[uid] = snapshot
 
+            for uid, snapshot in snapshots.items():
+                self.store.restore_snapshot(uid, snapshot)
+            self.match_history.remove_result(match_id)
+            role_errors = []
+            for uid in ids:
                 member = guild.get_member(uid)
                 if member:
-                    await self._apply_rank_role(member, profile.rank)
-                    await self.update_player_discord_roles(guild, uid)
-
-            self.store._save()
-            self.match_history.remove_result(match_id)
+                    try:
+                        await self._apply_rank_role(member, self.store.get(uid).rank)
+                        await self.update_player_discord_roles(guild, uid)
+                    except discord.HTTPException:
+                        logging.exception("Role sync failed after reverting %s for %s", match_id, uid)
+                        role_errors.append(f"<@{uid}>")
 
             mentions = " ".join(f"<@{p['user_id']}>" for p in result["players"])
+            if role_errors:
+                mentions += "\nCheck Discord roles for " + ", ".join(role_errors)
             await interaction.followup.send(
                 f"\U0001f504 Reverted match `{match_id}`. MMR restored for:\n{mentions}",
                 ephemeral=True,

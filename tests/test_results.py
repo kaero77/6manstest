@@ -136,3 +136,50 @@ class Results(unittest.IsolatedAsyncioTestCase):
         await self.cog.force_end.callback(self.cog, self.i, Mock(value="blue"))
         self.cog._finalize_match_winner.assert_not_awaited()
         self.i.followup.send.assert_awaited_once()
+
+    async def prepare_revert(self):
+        self.prepare_game()
+        self.i.user.id = self.i.guild.owner_id = 7
+        self.i.response.defer = AsyncMock()
+        self.i.followup.send = AsyncMock()
+        self.cog._apply_rank_role = AsyncMock()
+        before = [self.cog.store.snapshot(i) for i in range(6)]
+        await self.cog._finalize_match_winner(self.i.guild, self.m, TeamSide.BLUE)
+        return before
+
+    async def test_revert_rejects_foreign_guild_and_queued_players(self):
+        await self.prepare_revert()
+        self.i.guild.id = 101
+        await self.cog.revertmatch.callback(self.cog, self.i, "game")
+        self.assertIsNotNone(self.cog.match_history.get_result("game"))
+        self.i.guild.id = 100
+        self.cog.channels.join(55, self.m.players[2])
+        await self.cog.revertmatch.callback(self.cog, self.i, "game")
+        self.assertIsNotNone(self.cog.match_history.get_result("game"))
+        self.assertEqual(self.cog.store.get(1).career_games, 1)
+
+    async def test_revert_survives_role_error_and_repeat(self):
+        before = await self.prepare_revert()
+        async def failed_sync(member, rank):
+            self.assertIsNone(self.cog.match_history.get_result("game"))
+            self.assertEqual([self.cog.store.snapshot(i) for i in range(6)], before)
+            raise discord.HTTPException(MagicMock(status=503, reason="busy"), "roles")
+        self.cog._apply_rank_role.side_effect = failed_sync
+        with self.assertLogs(level="ERROR"):
+            await self.cog.revertmatch.callback(self.cog, self.i, " GAME ")
+        await self.cog.revertmatch.callback(self.cog, self.i, "game")
+        self.assertEqual(self.cog._apply_rank_role.await_count, 6)
+        players = PlayerStore(self.cog.store.path)
+        self.assertEqual([players.snapshot(i) for i in range(6)], before)
+        self.assertIsNone(MatchHistoryStore(self.cog.match_history.path).get_result("game"))
+
+    async def test_legacy_revert_uses_saved_mmr_before_floor(self):
+        await self.prepare_revert()
+        entry = self.cog.match_history.get_result("game")["players"][-1]
+        entry.pop("pre_profile")
+        entry["pre_mmr"] = 2
+        self.cog.store.set_mmr(entry["user_id"], 0)
+        await self.cog.revertmatch.callback(self.cog, self.i, "game")
+        restored = PlayerStore(self.cog.store.path).get(entry["user_id"])
+        self.assertEqual(restored.effective_mmr, 2)
+        self.assertEqual(restored.career_games, 0)
