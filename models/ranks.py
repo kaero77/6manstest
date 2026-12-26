@@ -49,7 +49,7 @@ Playing 6-mans changes your MMR and advances or demotes your A–E rank. Promoti
 * Drop **-150 MMR** below your current rank floor to auto-demote.
 * On promotion you are placed at the **starting MMR** of the next rank.
 * On demotion your MMR is unchanged (you keep the MMR you earned).
-* Use `/autopromo` to trigger a pending promotion.
+* MMR thresholds trigger automatic promotion and demotion after match results. Admins can use `/autopromo` to apply a manual promotion.
 
 **MMR CHANGES**
 
@@ -105,3 +105,4 @@ def auto_demote_threshold(rank: Rank) -> int:
 
 def rank_choices() -> list[tuple[str, str]]:
     return [(r.value, r.value) for r in PROMOTION_ORDER]
+
