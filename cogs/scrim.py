@@ -626,15 +626,15 @@ class ScrimCog(commands.Cog):
             int(code[1:])
             for other in self.channels.all_active_matches()
             for code in (other.private_match_name, other.private_match_password)
-            if code and code.startswith(prefix) and len(code) == 7 and code[1:].isdecimal()
+            if code and code.startswith(prefix) and len(code) == 5 and code[1:].isdecimal()
         }
         # Pick an index in the free numbers, then skip the occupied slots.
-        number = secrets.randbelow(1_000_000 - len(used))
+        number = secrets.randbelow(10_000 - len(used))
         for taken in sorted(used):
             if taken > number:
                 break
             number += 1
-        match.private_match_name = match.private_match_password = f"{prefix}{number:06d}"
+        match.private_match_name = match.private_match_password = f"{prefix}{number:04d}"
 
     async def _finalize_teams_and_create_channels(self, guild: discord.Guild, match: ActiveMatch) -> None:
         match.state = MatchState.ACTIVE
