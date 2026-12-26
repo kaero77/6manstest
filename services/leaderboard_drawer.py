@@ -125,7 +125,7 @@ def render(players: list[dict]) -> bytes:
         mmr         : int
         wins        : int
         losses      : int
-        win_rate    : float          (0–100)
+        display_value: str           (selected metric)
         streak      : int            (+N win streak, -N loss streak)
         rank_change : int | None     (+1 up, -1 down, None stable)
 
@@ -153,7 +153,7 @@ def render(players: list[dict]) -> bytes:
     # ── Rows ──────────────────────────────────────────────────
     for i, p in enumerate(players):
         y0 = HEADER_H + i * ROW_H
-        rank = i + 1
+        rank = p.get("position", i + 1)
         accent = RANK_ACCENT.get(rank, BLURPLE)
         ym = y0 + ROW_H // 2
 
@@ -206,11 +206,11 @@ def render(players: list[dict]) -> bytes:
             draw.text((badge_x + 7, ym - 9), badge, fill=accent, font=small)
 
         # ── Right side: MMR + W/L ──────────────────────────────
-        mmr_t = str(p.get("mmr", 0))
+        mmr_t = str(p.get("display_value", p.get("mmr", 0)))
         wl_t = f"({p.get('wins', 0)}-{p.get('losses', 0)})"
 
         mmr_w = draw.textlength(mmr_t, font=bold)
-        wl_w = draw.textlength(wl_t, font=small)
+        wl_w = draw.textlength(wl_t, font=reg)
 
         x_mmr = W - PAD - mmr_w
         x_wl = x_mmr - 20 - wl_w

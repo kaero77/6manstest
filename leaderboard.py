@@ -22,11 +22,13 @@ PER_PAGE = 10
 MEDAL = {1: "\U0001f947", 2: "\U0001f948", 3: "\U0001f949"}
 STAT_LABELS = {
     "mmr": "MMR", "wins": "Wins", "winrate": "Win Rate %", "streak": "Streak",
-    "season_mmr": "Season MMR", "season_winrate": "Season Win Rate",
+    "season_mmr": "Season MMR",
 }
 
 
-async def _leaderboard_file(guild: discord.Guild, profiles: list[PlayerProfile]) -> discord.File | None:
+async def _leaderboard_file(
+    guild: discord.Guild, profiles: list[PlayerProfile], stat: str = "mmr", page: int = 1
+) -> discord.File | None:
     """Build the leaderboard image, using Discord avatars when available."""
     from PIL import Image
 
@@ -51,13 +53,14 @@ async def _leaderboard_file(guild: discord.Guild, profiles: list[PlayerProfile])
         member = guild.get_member(profile.user_id)
         rows.append({
             "user_id": profile.user_id,
+            "position": (page - 1) * PER_PAGE + len(rows) + 1,
+            "display_value": f"{_win_rate(profile):.1f}%" if stat == "winrate" else str(profile.effective_mmr),
             "username": member.display_name if member else f"Player {profile.user_id}",
             "rank_label": profile.rank.value if profile.rank else "?",
             "avatar": avatar,
             "mmr": profile.effective_mmr,
             "wins": profile.wins,
             "losses": profile.losses,
-            "win_rate": profile.wins / profile.games_played * 100 if profile.games_played else 0,
             "streak": profile.current_streak,
             "rank_change": None,
         })
@@ -65,19 +68,20 @@ async def _leaderboard_file(guild: discord.Guild, profiles: list[PlayerProfile])
     return discord.File(io.BytesIO(image_data), filename="leaderboard.png")
 
 
+def _win_rate(profile: PlayerProfile) -> float:
+    return profile.wins / profile.games_played * 100 if profile.games_played else 0.0
+
+
 def _metric_value(profile: PlayerProfile, stat: str) -> str:
     if stat == "wins":
         return f"{profile.wins} wins"
     if stat == "winrate":
-        rate = profile.wins / profile.games_played * 100 if profile.games_played else 0
+        rate = _win_rate(profile)
         return f"{rate:.1f}% win rate"
     if stat == "streak":
         return f"{profile.current_streak:+d} streak"
-    if stat in {"season_mmr", "season_winrate"}:
+    if stat == "season_mmr":
         games, wins, _, delta = season_values(profile)
-        if stat == "season_winrate":
-            rate = wins / games * 100 if games else 0
-            return f"{rate:.1f}% season win rate"
         return f"{delta:+d} season MMR"
     return f"{profile.effective_mmr} MMR"
 
@@ -110,20 +114,15 @@ def _save_state(state: dict) -> None:
 
 def _sort_key(stat: str):
     def key(p: PlayerProfile):
-        wr = p.wins / p.games_played * 100 if p.games_played > 0 else 0.0
         if stat == "wins":
             return (-p.wins, -p.effective_mmr, p.user_id)
         if stat == "winrate":
-            return (-wr, -p.effective_mmr, p.user_id)
+            return (-_win_rate(p), -p.effective_mmr, p.user_id)
         if stat == "streak":
             return (-p.current_streak, -p.effective_mmr, p.user_id)
         if stat == "season_mmr":
             _, wins, _, delta = season_values(p)
             return (-delta, -wins, p.user_id)
-        if stat == "season_winrate":
-            games, wins, _, delta = season_values(p)
-            rate = wins / games * 100 if games else 0.0
-            return (-rate, -delta, p.user_id)
         return (-p.effective_mmr, -p.wins, p.user_id)
     return key
 
@@ -167,7 +166,7 @@ def _build_leaderboard_text(
             streak_str = f"\U0001f480{abs(p.current_streak)}"
 
         _, season_wins, season_losses, season_delta = season_values(p)
-        seasonal = f" `{season_wins}-{season_losses} {season_delta:+d}`" if stat in {"season_mmr", "season_winrate"} else ""
+        seasonal = f" `{season_wins}-{season_losses} {season_delta:+d}`" if stat == "season_mmr" else ""
         lines.append(
             f"{medal} `{rank_str:<3}` {arrow} `{name:<18}` `{mmr} MMR` `{record:<5}`{seasonal} {streak_str}"
         )
@@ -238,7 +237,7 @@ class LeaderboardView(ChannelRestrictedViewMixin, discord.ui.View):
             return
 
         page_profiles, page, total_pages = self._sorted_slice()
-        stat_opts = {"mmr": "MMR", "wins": "Wins", "winrate": "Win Rate %", "streak": "Streak", "season_mmr": "Season MMR", "season_winrate": "Season Win Rate"}
+        stat_opts = STAT_LABELS
 
         self.stat_select.placeholder = f"Sort by: {stat_opts.get(self.stat, 'MMR')}"
         for o in self.stat_select.options:
@@ -258,7 +257,7 @@ class LeaderboardView(ChannelRestrictedViewMixin, discord.ui.View):
         }
         _build_leaderboard_text(page_profiles, _load_state(), member_map, self.stat)
         embed = _leaderboard_embed(self.rank_value, page_profiles, page, total_pages, self.stat)
-        attachment = await _leaderboard_file(guild, page_profiles)
+        attachment = await _leaderboard_file(guild, page_profiles, self.stat, page)
         await interaction.followup.edit_message(interaction.message.id, attachments=[attachment], embed=embed, view=self)
 
 

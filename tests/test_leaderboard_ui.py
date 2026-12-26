@@ -1,12 +1,25 @@
 import unittest
+from unittest.mock import Mock, patch
 
-from leaderboard import _leaderboard_embed, _metric_value
+from leaderboard import STAT_LABELS, _leaderboard_embed, _leaderboard_file, _metric_value, _sort_key
 from models.player_store import PlayerProfile
 from models.ranks import Rank
 from models.seasons import current_season_key
 
 
-class LeaderboardUiTests(unittest.TestCase):
+class LeaderboardUiTests(unittest.IsolatedAsyncioTestCase):
+    async def test_percentage_image_uses_the_sorted_metric_and_page_offset(self):
+        guild = Mock()
+        guild.get_member.return_value = None
+        new = PlayerProfile(user_id=17, rank=Rank.D, scrim_mmr=1400)
+        players = sorted([new, self.profile], key=_sort_key("winrate"))
+        with patch("leaderboard.render_leaderboard", return_value=b"image") as draw:
+            image = await _leaderboard_file(guild, players, "winrate", 2)
+            image.close()
+        rows = draw.call_args.args[0]
+        self.assertEqual([row["display_value"] for row in rows], ["60.0%", "0.0%"])
+        self.assertEqual([row["position"] for row in rows], [11, 12])
+
     def setUp(self):
         self.profile = PlayerProfile(
             user_id=42,
@@ -27,7 +40,7 @@ class LeaderboardUiTests(unittest.TestCase):
         self.assertEqual(_metric_value(self.profile, "wins"), "6 wins")
         self.assertEqual(_metric_value(self.profile, "winrate"), "60.0% win rate")
         self.assertEqual(_metric_value(self.profile, "season_mmr"), "+24 season MMR")
-        self.assertEqual(_metric_value(self.profile, "season_winrate"), "60.0% season win rate")
+        self.assertNotIn("season_winrate", STAT_LABELS)
 
     def test_embed_shows_sort_and_page_context_without_duplicate_rows(self):
         embed = _leaderboard_embed("D", [self.profile], 2, 3, "season_mmr")
