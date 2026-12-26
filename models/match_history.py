@@ -3,7 +3,8 @@
 import json
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Optional
+
+from models.json_storage import write_json_atomic
 
 DATA_PATH = Path("data/match_history.json")
 MAX_HISTORY = 50
@@ -30,19 +31,21 @@ class MatchHistoryStore:
     def _load(self) -> None:
         if self.path.exists():
             try:
-                self._results = json.loads(self.path.read_text(encoding="utf-8"))
-            except (json.JSONDecodeError, OSError):
-                self._results = []
+                data = json.loads(self.path.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError) as exc:
+                raise ValueError(f"Match history at {self.path} is unreadable; preserve it and restore a backup") from exc
+            if not isinstance(data, list):
+                raise ValueError(f"Match history at {self.path} must be a JSON list; preserve it and restore a backup")
+            self._results = data
 
     def _save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(self._results[-MAX_HISTORY:], indent=2), encoding="utf-8")
+        write_json_atomic(self.path, self._results[-MAX_HISTORY:])
 
     def add_result(self, result: MatchResult) -> None:
         self._results.append(asdict(result))
         self._save()
 
-    def get_result(self, match_id: str) -> Optional[dict]:
+    def get_result(self, match_id: str) -> dict | None:
         for r in reversed(self._results):
             if r["match_id"] == match_id:
                 return r
@@ -76,7 +79,7 @@ class MatchHistoryStore:
                 return True
         return False
 
-    def remove_result(self, match_id: str) -> Optional[dict]:
+    def remove_result(self, match_id: str) -> dict | None:
         for i, r in enumerate(self._results):
             if r["match_id"] == match_id:
                 result = self._results.pop(i)
