@@ -1,0 +1,185 @@
+import json
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from models.ranks import Rank
+
+
+@dataclass
+class GuildConfig:
+    rank_roles: dict[str, int] = field(default_factory=dict)
+    scrim_channels: set[int] = field(default_factory=set)
+    queue_panels: dict[int, int] = field(default_factory=dict)
+    scrim_category_id: int | None = None
+    match_counters: dict[int, int] = field(default_factory=dict)
+    channel_rank_links: dict[int, int] = field(default_factory=dict)
+    ping_buttons: dict[int, dict] = field(default_factory=dict)
+
+
+class GuildStore:
+    WINNER_VOTES_REQUIRED = 4
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._guilds: dict[int, GuildConfig] = {}
+        self._load()
+
+    def _config(self, guild_id: int) -> GuildConfig:
+        if guild_id not in self._guilds:
+            self._guilds[guild_id] = GuildConfig()
+        return self._guilds[guild_id]
+
+    def _load(self) -> None:
+        load_path = self.path
+        if not load_path.exists():
+            legacy = self.path.parent / "guild.json"
+            if legacy.exists():
+                load_path = legacy
+            else:
+                return
+
+        data = json.loads(load_path.read_text(encoding="utf-8"))
+
+        # Migrate old single-server format.
+        if "rank_roles" in data or "scrim_channels" in data:
+            migrate_id = int(os.getenv("GUILD_ID", "0")) or 0
+            if migrate_id:
+                self._guilds[migrate_id] = self._parse_config(data)
+                self._save()
+            return
+
+        for guild_id_str, cfg in data.items():
+            self._guilds[int(guild_id_str)] = self._parse_config(cfg)
+
+    @staticmethod
+    def _parse_config(data: dict) -> GuildConfig:
+        cat = data.get("scrim_category_id")
+        raw_links = data.get("channel_rank_links", {})
+        raw_pings = data.get("ping_buttons", {})
+        return GuildConfig(
+            rank_roles={k: int(v) for k, v in data.get("rank_roles", {}).items()},
+            scrim_channels={int(c) for c in data.get("scrim_channels", [])},
+            queue_panels={int(k): int(v) for k, v in data.get("queue_panels", {}).items()},
+            scrim_category_id=int(cat) if cat else None,
+            match_counters={int(k): int(v) for k, v in data.get("match_counters", {}).items()},
+            channel_rank_links={int(k): int(v) for k, v in raw_links.items()},
+            ping_buttons={int(k): v for k, v in raw_pings.items()},
+        )
+
+    def _save(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {}
+        for guild_id, cfg in self._guilds.items():
+            payload[str(guild_id)] = {
+                "rank_roles": cfg.rank_roles,
+                "scrim_channels": sorted(cfg.scrim_channels),
+                "queue_panels": {str(k): v for k, v in cfg.queue_panels.items()},
+                "scrim_category_id": cfg.scrim_category_id,
+                "match_counters": {str(k): v for k, v in cfg.match_counters.items()},
+                "channel_rank_links": {str(k): v for k, v in cfg.channel_rank_links.items()},
+                "ping_buttons": {str(k): v for k, v in cfg.ping_buttons.items()},
+            }
+        self.path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    def set_rank_role(self, guild_id: int, rank: Rank, role_id: int) -> None:
+        self._config(guild_id).rank_roles[rank.value] = role_id
+        self._save()
+
+    def remove_rank_role(self, guild_id: int, rank: Rank) -> None:
+        self._config(guild_id).rank_roles.pop(rank.value, None)
+        self._save()
+
+    def get_rank_role(self, guild_id: int, rank: Rank) -> int | None:
+        return self._config(guild_id).rank_roles.get(rank.value)
+
+    def all_rank_roles(self, guild_id: int) -> dict[str, int]:
+        return dict(self._config(guild_id).rank_roles)
+
+    def add_scrim_channel(self, guild_id: int, channel_id: int) -> None:
+        self._config(guild_id).scrim_channels.add(channel_id)
+        self._save()
+
+    def remove_scrim_channel(self, guild_id: int, channel_id: int) -> None:
+        cfg = self._config(guild_id)
+        cfg.scrim_channels.discard(channel_id)
+        cfg.queue_panels.pop(channel_id, None)
+        self._save()
+
+    def is_scrim_channel(self, guild_id: int, channel_id: int) -> bool:
+        cfg = self._config(guild_id)
+        if not cfg.scrim_channels:
+            return True
+        return channel_id in cfg.scrim_channels
+
+    def list_scrim_channels(self, guild_id: int) -> list[int]:
+        return sorted(self._config(guild_id).scrim_channels)
+
+    def set_queue_panel(self, guild_id: int, channel_id: int, message_id: int) -> None:
+        self._config(guild_id).queue_panels[channel_id] = message_id
+        self._save()
+
+    def get_queue_panel(self, guild_id: int, channel_id: int) -> int | None:
+        return self._config(guild_id).queue_panels.get(channel_id)
+
+    def all_guild_ids(self) -> list[int]:
+        return list(self._guilds.keys())
+
+    def all_queue_panels(self, guild_id: int | None = None) -> dict[int, int]:
+        if guild_id is not None:
+            return dict(self._config(guild_id).queue_panels)
+        panels: dict[int, int] = {}
+        for cfg in self._guilds.values():
+            panels.update(cfg.queue_panels)
+        return panels
+
+    def set_scrim_category(self, guild_id: int, category_id: int) -> None:
+        self._config(guild_id).scrim_category_id = category_id
+        self._save()
+
+    def get_scrim_category(self, guild_id: int) -> int | None:
+        return self._config(guild_id).scrim_category_id
+
+    def set_channel_rank_link(self, guild_id: int, channel_id: int, role_id: int) -> None:
+        self._config(guild_id).channel_rank_links[channel_id] = role_id
+        self._save()
+
+    def remove_channel_rank_link(self, guild_id: int, channel_id: int) -> bool:
+        result = self._config(guild_id).channel_rank_links.pop(channel_id, None)
+        if result is not None:
+            self._save()
+            return True
+        return False
+
+    def get_channel_rank_link(self, guild_id: int, channel_id: int) -> int | None:
+        return self._config(guild_id).channel_rank_links.get(channel_id)
+
+    def all_channel_rank_links(self, guild_id: int) -> dict[int, int]:
+        return dict(self._config(guild_id).channel_rank_links)
+
+    def set_ping_button(self, guild_id: int, channel_id: int, role_id: int, cooldown_seconds: int) -> None:
+        self._config(guild_id).ping_buttons[channel_id] = {
+            "role_id": role_id,
+            "cooldown": cooldown_seconds,
+        }
+        self._save()
+
+    def remove_ping_button(self, guild_id: int, channel_id: int) -> bool:
+        result = self._config(guild_id).ping_buttons.pop(channel_id, None)
+        if result is not None:
+            self._save()
+            return True
+        return False
+
+    def get_ping_button(self, guild_id: int, channel_id: int) -> dict | None:
+        return self._config(guild_id).ping_buttons.get(channel_id)
+
+    def get_ping_buttons(self, guild_id: int) -> dict[int, dict]:
+        return dict(self._config(guild_id).ping_buttons)
+
+    def next_match_number(self, guild_id: int, channel_id: int) -> int:
+        cfg = self._config(guild_id)
+        n = cfg.match_counters.get(channel_id, 0) + 1
+        cfg.match_counters[channel_id] = n
+        self._save()
+        return n
