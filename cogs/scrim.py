@@ -162,7 +162,8 @@ class ScrimCog(commands.Cog):
         tier = self.rank_roles_store.find_tier(guild.id, mmr)
         tier_role_ids = self.rank_roles_store.all_tier_role_ids(guild.id)
 
-        to_remove = [r for r in member.roles if r.id in tier_role_ids]
+        target_id = tier["role_id"] if tier else None
+        to_remove = [r for r in member.roles if r.id in tier_role_ids and r.id != target_id]
         to_add = None
         tier_name = None
 
@@ -178,11 +179,13 @@ class ScrimCog(commands.Cog):
             if to_add:
                 await member.add_roles(to_add, reason=f"MMR {mmr} qualifies for {tier_name}")
         except discord.Forbidden:
-            return None
+            logging.warning("Could not update MMR roles for member %s", member_id)
+            return f"Staff should check MMR roles for <@{member_id}>."
 
-        if to_add or to_remove:
-            verb = "ranked as" if to_add else "removed from"
-            return f"📈 <@{member_id}> automatically {verb} **{tier_name}**!"
+        if to_remove and not to_add:
+            return f"Removed outdated MMR roles for <@{member_id}>."
+        if to_add:
+            return f"📈 <@{member_id}> automatically ranked as **{tier_name}**!"
         return None
 
     async def _begin_lobby(self, channel: discord.TextChannel, players: list[QueuedPlayer]) -> None:
@@ -499,8 +502,12 @@ class ScrimCog(commands.Cog):
         player_records: list[dict] = []
         for player in winners:
             delta = calculate_mmr_delta(True, winner_avg, loser_avg)
-            self.store.record_game(player.user_id, won=True, mmr_delta=delta)
-            player_records.append({"user_id": player.user_id, "pre_mmr": pre_mmr[player.user_id], "delta": delta, "won": True, "pre_profile": pre_profiles[player.user_id]})
+            profile = self.store.record_game(player.user_id, won=True, mmr_delta=delta)
+            player_records.append({
+                "user_id": player.user_id, "pre_mmr": pre_mmr[player.user_id],
+                "delta": abs(profile.effective_mmr - pre_mmr[player.user_id]),
+                "won": True, "pre_profile": pre_profiles[player.user_id],
+            })
             promoted = self.store.try_auto_promote(player.user_id)
             if promoted:
                 promotions.append(f"<@{player.user_id}> \u2191 Rank {promoted.value}")
@@ -508,8 +515,12 @@ class ScrimCog(commands.Cog):
 
         for player in losers:
             delta = calculate_mmr_delta(False, loser_avg, winner_avg)
-            self.store.record_game(player.user_id, won=False, mmr_delta=delta)
-            player_records.append({"user_id": player.user_id, "pre_mmr": pre_mmr[player.user_id], "delta": delta, "won": False, "pre_profile": pre_profiles[player.user_id]})
+            profile = self.store.record_game(player.user_id, won=False, mmr_delta=delta)
+            player_records.append({
+                "user_id": player.user_id, "pre_mmr": pre_mmr[player.user_id],
+                "delta": abs(profile.effective_mmr - pre_mmr[player.user_id]),
+                "won": False, "pre_profile": pre_profiles[player.user_id],
+            })
             demoted = self.store.try_auto_demote(player.user_id)
             if demoted:
                 demotions.append(f"<@{player.user_id}> \u2193 Rank {demoted.value}")
@@ -544,21 +555,20 @@ class ScrimCog(commands.Cog):
         try:
             result_embeds = build_match_results_embeds(guild, match, winner, self.store, pre_mmr)
 
-            # Update MMR-based Discord roles for all players
+            changed_ranks = promoted_ids | demoted_ids
             for player in match.players:
-                note = await self.update_player_discord_roles(guild, player.user_id)
-                if note:
-                    role_notifications.append(note)
-            for user_id in promoted_ids | demoted_ids:
-                member = guild.get_member(user_id)
-                if member:
-                    prof = self.store.get(user_id)
-                    await self._apply_rank_role(member, prof.rank)
-                    await self.update_player_discord_roles(guild, user_id)
-
-        except discord.HTTPException:
-            logging.exception("Results recorded but role sync failed for %s", match.match_id)
-            role_notifications.append("Results saved. Staff should check player roles.")
+                uid = player.user_id
+                try:
+                    if uid in changed_ranks:
+                        member = guild.get_member(uid)
+                        if member:
+                            await self._apply_rank_role(member, self.store.get(uid).rank)
+                    note = await self.update_player_discord_roles(guild, uid)
+                    if note:
+                        role_notifications.append(note)
+                except discord.HTTPException:
+                    logging.exception("Role sync failed for %s in %s", uid, match.match_id)
+                    role_notifications.append(f"Results saved. Staff should check roles for <@{uid}>.")
         finally:
             await delete_scrim_channels(guild, match)
             self.channels.clear_match(match.match_id)

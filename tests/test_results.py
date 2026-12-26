@@ -1,5 +1,9 @@
 import asyncio
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from models.player_store import PlayerStore
+from models.match_history import MatchHistoryStore
 from unittest.mock import AsyncMock, MagicMock
 import discord
 from cogs.scrim import ScrimCog
@@ -51,27 +55,63 @@ class Results(unittest.IsolatedAsyncioTestCase):
         self.m.players = self.m.players[:2]
         self.assertEqual(self.cog._votes_required(self.m), 2)
 
-    async def test_role_failure_keeps_record_and_releases_players(self):
-        from unittest.mock import Mock, patch
+    def prepare_game(self):
         del self.cog._finalize_match_winner
         self.cog._timeout_tasks = {}
         self.cog.queue_manager = None
-        self.cog.store = Mock()
-        self.cog.store.get.return_value.effective_mmr = 1200
-        self.cog.store.try_auto_promote.return_value = None
-        self.cog.store.try_auto_demote.return_value = None
-        self.cog.match_history = Mock()
-        self.cog.update_player_discord_roles = AsyncMock(
-            side_effect=discord.HTTPException(Mock(status=403, reason="Forbidden"), "roles"))
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.cog.store = PlayerStore(root / "players.json")
+        self.cog.match_history = MatchHistoryStore(root / "matches.json")
+        self.i.guild.id = 100
+        self.i.guild.get_channel.return_value = None
+        self.cog.update_player_discord_roles = AsyncMock(return_value=None)
+        for p in self.m.players:
+            self.cog.store.rank_check(p.user_id, 1800, Rank.A)
         self.m.team_orange = self.m.players[:3]
         self.m.team_blue = self.m.players[3:]
-        with patch("cogs.scrim.build_match_results_embeds", return_value=[]), self.assertLogs(level="ERROR"):
+
+    async def test_role_failure_keeps_record_and_releases_players(self):
+        self.prepare_game()
+        error = discord.HTTPException(MagicMock(status=503, reason="Busy"), "roles")
+        self.cog.update_player_discord_roles.side_effect = [error] + [None] * 5
+        with self.assertLogs(level="ERROR"):
             await self.cog._finalize_match_winner(self.i.guild, self.m, TeamSide.BLUE)
-        self.assertEqual(self.cog.store.record_game.call_count, 6)
-        self.cog.match_history.add_result.assert_called_once()
-        records = self.cog.match_history.add_result.call_args.args[0].players
+        self.assertEqual(self.cog.update_player_discord_roles.await_count, 6)
+        history = MatchHistoryStore(self.cog.match_history.path)
+        players = PlayerStore(self.cog.store.path)
+        records = history.get_result("game")["players"]
+        self.assertEqual(len(records), 6)
         self.assertEqual({row["user_id"] for row in records if row["won"]}, {3, 4, 5})
+        for row in records:
+            profile = players.get(row["user_id"])
+            self.assertEqual(profile.career_games, 1)
+            self.assertEqual(profile.season_games, 1)
+            self.assertEqual(profile.effective_mmr, 1810 if row["won"] else 1790)
+            self.assertEqual(row["pre_profile"]["career_games"], 0)
         self.assertFalse(self.cog.channels.all_active_matches())
+
+    async def test_history_uses_applied_loss_at_zero(self):
+        self.prepare_game()
+        self.cog.store.rank_check(1, 2, Rank.E)
+        await self.cog._finalize_match_winner(self.i.guild, self.m, TeamSide.BLUE)
+        rows = self.cog.match_history.get_result("game")["players"]
+        self.assertEqual(next(r for r in rows if r["user_id"] == 1)["delta"], 2)
+        self.assertEqual(self.cog.store.get(1).effective_mmr, 0)
+
+    async def test_existing_correct_tier_is_retained(self):
+        member = self.i.guild.get_member.return_value
+        correct, stale = MagicMock(id=10), MagicMock(id=20)
+        member.roles = [correct, stale]
+        member.remove_roles = AsyncMock()
+        member.add_roles = AsyncMock()
+        self.i.guild.get_role.return_value = correct
+        self.cog.store = MagicMock()
+        self.cog.rank_roles_store = MagicMock()
+        self.cog.rank_roles_store.find_tier.return_value = {"role_id": 10, "rank_name": "A"}
+        self.cog.rank_roles_store.all_tier_role_ids.return_value = {10, 20}
+        await self.cog.update_player_discord_roles(self.i.guild, 1)
+        self.assertEqual(member.remove_roles.await_args.args, (stale,))
+        member.add_roles.assert_not_awaited()
 
     async def test_staff_target_is_scoped_and_unambiguous(self):
         self.m.text_channel_id = 20
