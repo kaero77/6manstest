@@ -80,6 +80,10 @@ The ping cooldown is process-local and resets when the bot restarts. It is a bes
 
 The current implementation fills the queue for a configured channel. It does not search across queues or apply region, playlist, or MMR-range filters. Parties of two or three can queue together. Balanced mode chooses the smallest MMR difference among party-preserving splits; captain draft and player-picked teams can be less balanced. Expanding this scope needs product-owner agreement and match-flow tests.
 
+## Leaderboard implementation
+
+`bot.py` loads the text and interactive leaderboard in top-level `leaderboard.py`. `cogs/leaderboard_cog.py` contains a separate visual implementation but is not loaded by the bot; treat it as an unused legacy alternative unless a future change explicitly switches the active import.
+
 ## Promotion Flow
 
 1. Play 6-mans — winner voting updates stats automatically
