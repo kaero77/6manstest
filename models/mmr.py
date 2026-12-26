@@ -1,4 +1,11 @@
-"""Balanced MMR gain/loss based on team strength difference."""
+"""Balanced MMR gain/loss based on team strength difference.
+
+For matches where players have enough MMR to avoid the zero floor, the same
+team-average delta magnitude is applied to both sides. This makes the current
+rating rule zero-sum per player pair; the floor can make losses smaller near
+zero and introduce a small upward bias. Thresholds and the 7–13 range are
+existing product rules and are intentionally unchanged here.
+"""
 
 BASE_MMR = 10
 MIN_MMR = 7
