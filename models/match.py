@@ -1,6 +1,6 @@
 import asyncio
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from enum import Enum
 from uuid import uuid4
 
@@ -25,6 +25,9 @@ class TeamSide(str, Enum):
     BLUE = "blue"
 
 
+SERIES_WINS_TO_TAKE = 3
+
+
 @dataclass
 class ActiveMatch:
     match_id: str
@@ -35,7 +38,7 @@ class ActiveMatch:
     team_orange: list[QueuedPlayer] = field(default_factory=list)
     team_blue: list[QueuedPlayer] = field(default_factory=list)
     state: MatchState = MatchState.LOBBY_WAIT
-    created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
     selection_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)
     ready_players: list[int] = field(default_factory=list)
@@ -68,6 +71,8 @@ class ActiveMatch:
     # Winner voting
     disputed_by: int | None = None
     winner_votes: dict[int, TeamSide] = field(default_factory=dict)
+    game_winners: list[TeamSide] = field(default_factory=list)
+    game_transition: bool = False
 
     @staticmethod
     def new(
@@ -120,6 +125,15 @@ class ActiveMatch:
 
     def blue_vote_count(self) -> int:
         return sum(1 for v in self.winner_votes.values() if v == TeamSide.BLUE)
+
+    def record_game_winner(self, side: TeamSide) -> TeamSide | None:
+        """Record one confirmed game and return the series winner when decided."""
+        self.game_winners.append(side)
+        if side == TeamSide.ORANGE:
+            self.orange_score += 1
+            return side if self.orange_score >= SERIES_WINS_TO_TAKE else None
+        self.blue_score += 1
+        return side if self.blue_score >= SERIES_WINS_TO_TAKE else None
 
     def all_channel_ids(self) -> list[int]:
         ids: list[int] = []

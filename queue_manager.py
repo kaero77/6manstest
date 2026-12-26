@@ -4,17 +4,21 @@ SQLite-backed tracking ensuring exactly one queue panel per channel survives res
 """
 
 import asyncio
+import json
 import logging
 import sqlite3
 from collections import defaultdict
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING
 
 import discord
 
-from services.embeds import FOOTER_TEXT
-from services.channel_policy import send_to_allowed_channel
+from models.queue import QueuedPlayer
+from models.ranks import Rank
 from ping_panel import QueuePingView
+from services.channel_policy import send_to_allowed_channel
+from services.embeds import FOOTER_TEXT
 from views.queue_panel import QueuePanelView
 
 if TYPE_CHECKING:
@@ -32,16 +36,35 @@ class QueueManager:
         message_id  INTEGER
     """
 
-    def __init__(self, cog: "ScrimCog") -> None:
+    def __init__(self, cog: "ScrimCog", db_path: Path = DB_PATH) -> None:
         self.cog = cog
         self._panel_locks = defaultdict(asyncio.Lock)
-        DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(str(DB_PATH), check_same_thread=False)
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
         self._conn.execute(
             "CREATE TABLE IF NOT EXISTS queue_config ("
             "  guild_id INTEGER NOT NULL,"
             "  channel_id INTEGER PRIMARY KEY,"
             "  message_id INTEGER NOT NULL"
+            ")"
+        )
+        self._conn.execute(
+            "CREATE TABLE IF NOT EXISTS active_match_recovery ("
+            " match_id TEXT PRIMARY KEY, guild_id INTEGER NOT NULL,"
+            " lobby_channel_id INTEGER NOT NULL, player_ids TEXT NOT NULL,"
+            " channel_ids TEXT NOT NULL, terminal INTEGER NOT NULL DEFAULT 0"
+            ")"
+        )
+        self._conn.execute(
+            "CREATE TABLE IF NOT EXISTS match_moderation_audit ("
+            " id INTEGER PRIMARY KEY AUTOINCREMENT, match_id TEXT NOT NULL,"
+            " guild_id INTEGER NOT NULL, actor_id INTEGER NOT NULL, action TEXT NOT NULL,"
+            " reason TEXT NOT NULL, created_at TEXT NOT NULL"
+            ")"
+        )
+        self._conn.execute(
+            "CREATE TABLE IF NOT EXISTS queue_roster ("
+            " channel_id INTEGER PRIMARY KEY, players TEXT NOT NULL"
             ")"
         )
         self._conn.commit()
@@ -62,7 +85,7 @@ class QueueManager:
         self._conn.execute("DELETE FROM queue_config WHERE channel_id = ?", (channel_id,))
         self._conn.commit()
 
-    def _get_panel(self, channel_id: int) -> Optional[tuple[int, int, int]]:
+    def _get_panel(self, channel_id: int) -> tuple[int, int, int] | None:
         row = self._conn.execute(
             "SELECT guild_id, channel_id, message_id FROM queue_config WHERE channel_id = ?",
             (channel_id,),
@@ -71,6 +94,109 @@ class QueueManager:
 
     def _all_panels(self) -> list[tuple[int, int, int]]:
         return self._conn.execute("SELECT guild_id, channel_id, message_id FROM queue_config").fetchall()
+
+    def save_queue_roster(self, channel_id: int, players: list[QueuedPlayer]) -> None:
+        payload = [{
+            "user_id": player.user_id,
+            "display_name": player.display_name[:100],
+            "rank": player.rank.value,
+            "scrim_mmr": player.scrim_mmr,
+            "joined_at": player.joined_at.isoformat(),
+            "party_id": player.party_id,
+        } for player in players]
+        self._conn.execute(
+            "INSERT INTO queue_roster (channel_id, players) VALUES (?, ?) "
+            "ON CONFLICT(channel_id) DO UPDATE SET players = excluded.players",
+            (channel_id, json.dumps(payload)),
+        )
+        self._conn.commit()
+
+    def persisted_queue_rosters(self) -> dict[int, list[QueuedPlayer]]:
+        result = {}
+        for channel_id, raw in self._conn.execute("SELECT channel_id, players FROM queue_roster").fetchall():
+            players = []
+            for row in json.loads(raw):
+                players.append(QueuedPlayer(
+                    user_id=int(row["user_id"]),
+                    display_name=str(row["display_name"]),
+                    rank=Rank(row["rank"]),
+                    scrim_mmr=row.get("scrim_mmr"),
+                    joined_at=datetime.fromisoformat(row["joined_at"]),
+                    party_id=row.get("party_id"),
+                ))
+            result[int(channel_id)] = players
+        return result
+
+    def clear_queue_roster(self, channel_id: int) -> None:
+        self._conn.execute("DELETE FROM queue_roster WHERE channel_id = ?", (channel_id,))
+        self._conn.commit()
+
+    def begin_active_match(self, guild_id: int, match_id: str, lobby_channel_id: int, player_ids: list[int]) -> None:
+        """Journal a match before creating Discord channels so restart cleanup can find it."""
+        self._conn.execute(
+            "INSERT INTO active_match_recovery "
+            "(match_id, guild_id, lobby_channel_id, player_ids, channel_ids, terminal) "
+            "VALUES (?, ?, ?, ?, '[]', 0)",
+            (match_id, guild_id, lobby_channel_id, json.dumps(player_ids)),
+        )
+        self._conn.commit()
+
+    def track_match_channel(self, match_id: str, channel_id: int) -> None:
+        row = self._conn.execute(
+            "SELECT channel_ids FROM active_match_recovery WHERE match_id = ?", (match_id,)
+        ).fetchone()
+        if row is None:
+            raise sqlite3.IntegrityError(f"Missing recovery journal for match {match_id}")
+        ids = list(dict.fromkeys([*json.loads(row[0]), int(channel_id)]))
+        self._conn.execute(
+            "UPDATE active_match_recovery SET channel_ids = ? WHERE match_id = ?",
+            (json.dumps(ids), match_id),
+        )
+        self._conn.commit()
+
+    def finish_active_match(self, match_id: str) -> None:
+        """Mark a result/cancellation durable before best-effort Discord channel cleanup."""
+        self._conn.execute(
+            "UPDATE active_match_recovery SET terminal = 1 WHERE match_id = ?", (match_id,)
+        )
+        self._conn.commit()
+
+    def clear_active_match(self, match_id: str) -> None:
+        self._conn.execute("DELETE FROM active_match_recovery WHERE match_id = ?", (match_id,))
+        self._conn.commit()
+
+    def interrupted_matches(self) -> list[dict]:
+        rows = self._conn.execute(
+            "SELECT match_id, guild_id, lobby_channel_id, player_ids, channel_ids, terminal "
+            "FROM active_match_recovery ORDER BY rowid"
+        ).fetchall()
+        return [
+            {"match_id": mid, "guild_id": gid, "lobby_channel_id": lobby, "player_ids": json.loads(players),
+             "channel_ids": json.loads(channels), "terminal": bool(terminal)}
+            for mid, gid, lobby, players, channels, terminal in rows
+        ]
+
+    def record_moderation_action(self, match_id: str, guild_id: int, actor_id: int, action: str, reason: str) -> None:
+        reason = reason.strip()
+        if not match_id or not action or not reason or len(reason) > 500:
+            raise ValueError("A match ID, action, and reason of 1–500 characters are required")
+        self._conn.execute(
+            "INSERT INTO match_moderation_audit (match_id, guild_id, actor_id, action, reason, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (match_id, guild_id, actor_id, action, reason, datetime.now(UTC).isoformat()),
+        )
+        self._conn.commit()
+
+    def moderation_actions(self, match_id: str, guild_id: int) -> list[dict]:
+        rows = self._conn.execute(
+            "SELECT actor_id, action, reason, created_at FROM match_moderation_audit "
+            "WHERE match_id = ? AND guild_id = ? ORDER BY id DESC LIMIT 20",
+            (match_id, guild_id),
+        ).fetchall()
+        return [
+            {"actor_id": actor, "action": action, "reason": reason, "created_at": created_at}
+            for actor, action, reason, created_at in reversed(rows)
+        ]
 
     # ── Panel lifecycle ───────────────────────────────────────────
 
