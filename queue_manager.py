@@ -3,13 +3,17 @@ SSA 6 Mans — Singleton Queue Panel Manager
 SQLite-backed tracking ensuring exactly one queue panel per channel survives restarts.
 """
 
+import asyncio
+import logging
 import sqlite3
+from collections import defaultdict
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
 import discord
 
 from services.embeds import FOOTER_TEXT
+from services.channel_policy import send_to_allowed_channel
 from ping_panel import QueuePingView
 from views.queue_panel import QueuePanelView
 
@@ -30,6 +34,7 @@ class QueueManager:
 
     def __init__(self, cog: "ScrimCog") -> None:
         self.cog = cog
+        self._panel_locks = defaultdict(asyncio.Lock)
         DB_PATH.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(str(DB_PATH), check_same_thread=False)
         self._conn.execute(
@@ -71,98 +76,90 @@ class QueueManager:
 
     async def restore_all_panels(self) -> None:
         """Called from bot.on_ready. Restores every known panel."""
-        for guild_id, channel_id, message_id in self._all_panels():
+        for guild_id, channel_id, _ in self._all_panels():
             guild = self.cog.bot.get_guild(guild_id)
             if guild is None:
                 continue
             channel = guild.get_channel(channel_id)
             if not isinstance(channel, discord.TextChannel):
                 continue
-            await self._restore_single(channel, message_id)
+            await self.refresh_panel(channel_id)
 
-    async def _restore_single(self, channel: discord.TextChannel, expected_msg_id: int) -> None:
-        """Try to fetch the existing message. If gone, purge old and send fresh."""
-        try:
-            msg = await channel.fetch_message(expected_msg_id)
-            # Message exists — edit it to show empty queue state
-            queue = self.cog.channels.get_queue(channel.id)
-            embed = self._build_embed(channel.id, queue.max_size, queue.list_players())
-            view = QueuePanelView(self.cog, channel.id)
-            await msg.edit(embed=embed, view=view)
-            self.cog.bot.add_view(view)
-            return
-        except discord.HTTPException:
-            pass
-
-        # Message gone — clean up old panels and send one fresh
-        await self._purge_old_panels(channel)
-        await self._send_fresh_panel(channel)
-
-    async def refresh_panel(self, channel_id: int) -> None:
-        """Delete old message, send new one, update DB."""
+    async def refresh_panel(self, channel_id: int, *, repost: bool = False) -> bool:
+        if channel_id != self.cog.config.bot_channel_id:
+            logging.info("Skipped queue panel operation outside allowed channel %s", channel_id)
+            return False
         channel = self.cog.bot.get_channel(channel_id)
         if not isinstance(channel, discord.TextChannel) or channel.guild is None:
-            return
-
-        row = self._get_panel(channel_id)
-        if row:
-            _, _, old_msg_id = row
+            return False
+        async with self._panel_locks[channel_id]:
+            if not self.cog.guild_store.is_scrim_channel(channel.guild.id, channel_id):
+                return False
             try:
-                old = await channel.fetch_message(old_msg_id)
-                await old.delete()
-            except discord.HTTPException:
-                pass
-            self._delete_panel(channel_id)
+                return await self._update_panel(channel, repost)
+            except (discord.HTTPException, sqlite3.Error):
+                logging.exception("Queue panel refresh failed in %s", channel_id)
+                return False
 
+    async def create_panel(self, channel: discord.TextChannel) -> bool:
+        if not await self.refresh_panel(channel.id, repost=True):
+            return False
+        # Explicit setup also clears earlier bot panels left behind by failed deletes.
+        async with self._panel_locks[channel.id]:
+            row = self._get_panel(channel.id)
+            if row:
+                try:
+                    async for message in channel.history(limit=50):
+                        if message.id == row[2] or message.author.id != self.cog.bot.user.id:
+                            continue
+                        if message.embeds and "6-Man Queue" in (message.embeds[0].title or ""):
+                            await message.delete()
+                except discord.HTTPException:
+                    logging.exception("Could not clean up previous panels in %s", channel.id)
+        return True
+
+    async def _update_panel(self, channel: discord.TextChannel, repost: bool) -> bool:
+        channel_id = channel.id
+        row = self._get_panel(channel_id)
         queue = self.cog.channels.get_queue(channel_id)
         active = len(self.cog.channels.get_matches_for_channel(channel_id))
         embed = self._build_embed(channel_id, queue.max_size, queue.list_players(), active)
         view = QueuePanelView(self.cog, channel_id)
-        msg = await channel.send(embed=embed, view=view)
-        self._save_panel(channel.guild.id, channel_id, msg.id)
-        self.cog.bot.add_view(view)
+        if self.cog.guild_store.get_ping_button(channel.guild.id, channel_id):
+            ping = QueuePingView(self.cog, channel_id)
+            for button in list(ping.children):
+                ping.remove_item(button)
+                view.add_item(button)
 
-        # Also attach ping button if configured
-        cfg = self.cog.guild_store.get_ping_button(channel.guild.id, channel_id)
-        if cfg:
-            ping_view = QueuePingView(self.cog, channel_id)
-            await channel.send(view=ping_view)
-            self.cog.bot.add_view(ping_view)
+        old = channel.get_partial_message(row[2]) if row else None
+        if old and not repost:
+            try:
+                await old.edit(embed=embed, view=view)
+                return True
+            except discord.NotFound:
+                old = None
 
-    async def create_panel(self, channel: discord.TextChannel) -> None:
-        """Create a fresh panel in a channel (used by /setup queuepanel)."""
-        await self._purge_old_panels(channel)
-        await self._send_fresh_panel(channel)
-
-    async def _send_fresh_panel(self, channel: discord.TextChannel) -> None:
-        queue = self.cog.channels.get_queue(channel.id)
-        embed = self._build_embed(channel.id, queue.max_size, queue.list_players())
-        view = QueuePanelView(self.cog, channel.id)
-        msg = await channel.send(embed=embed, view=view)
-        self._save_panel(channel.guild.id, channel.id, msg.id)
-        self.cog.bot.add_view(view)
-
-        # Ping button
-        cfg = self.cog.guild_store.get_ping_button(channel.guild.id, channel.id)
-        if cfg:
-            ping_view = QueuePingView(self.cog, channel.id)
-            await channel.send(view=ping_view)
-            self.cog.bot.add_view(ping_view)
-
-    async def _purge_old_panels(self, channel: discord.TextChannel) -> None:
-        """Delete any bot messages in this channel that look like queue panels."""
-        async for message in channel.history(limit=50):
-            if message.author.id != self.cog.bot.user.id:
-                continue
-            if not message.embeds:
-                continue
-            if message.embeds[0].title and "6-Man Queue" in message.embeds[0].title:
-                try:
-                    await message.delete()
-                except discord.HTTPException:
-                    pass
-
-    # ── Embed builder ──────────────────────────────────────────────
+        # Keep the known panel usable until the replacement is posted and tracked.
+        msg = await send_to_allowed_channel(
+            channel, self.cog.config.bot_channel_id, embed=embed, view=view
+        )
+        if msg is None:
+            return False
+        try:
+            self._save_panel(channel.guild.id, channel_id, msg.id)
+        except sqlite3.Error:
+            self._conn.rollback()
+            logging.exception("Failed to save queue panel in %s", channel_id)
+            await msg.delete()
+            return False
+        if old:
+            try:
+                await old.delete()
+            except discord.NotFound:
+                pass
+            except discord.HTTPException:
+                logging.exception("Could not remove old queue panel %s", old.id)
+        return True
 
     def _build_embed(self, channel_id: int, queue_size: int, players: list, active_matches: int = 0) -> discord.Embed:
         filled = len(players)

@@ -51,7 +51,7 @@ def lobby_ready_embed(match: ActiveMatch) -> discord.Embed:
             f"⏱️ Voice check: **{len(ready)}/{len(match.players)}** players ready\n\n"
             + "\n".join(rows)
             + f"\n\n⏱️ Lobby auto-cancels in **5 minutes** if anyone is missing from voice."
-            + "\nTeam selection starts automatically once everyone joins lobby voice."
+            + "\nJoin lobby voice to confirm. Team selection starts when everyone is in voice."
             + custom
         ),
         color=COLOR_BLURPLE,
@@ -106,6 +106,12 @@ def team_vote_embed(match: ActiveMatch) -> discord.Embed:
         value=_voter_list(randomize_voters),
         inline=False,
     )
+    embed.add_field(name=f"Choose sides ({counts['choose']})",
+                    value=_voter_list([u for u, v in match.team_votes.items() if v == "choose"]), inline=False)
+    if any(p.party_id is not None for p in match.players):
+        embed.remove_field(3)
+        embed.remove_field(1)
+        embed.description += "\nParties stay together. Only balanced and random splits are available."
     embed.add_field(name="📊 Voting", value=f"**{len(voted_ids)}/{total}** voted — **{remaining}** remaining", inline=False)
     _apply_footer(embed)
     return embed

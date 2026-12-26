@@ -1,3 +1,4 @@
+import asyncio
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
@@ -13,6 +14,9 @@ class MatchState(str, Enum):
     CHOOSING = "choosing"
     ACTIVE = "active"
     VOTING = "voting"
+    SAVE_FAILED = "save_failed"
+    DISPUTED = "disputed"
+    FINALIZING = "finalizing"
     DONE = "done"
 
 
@@ -33,6 +37,7 @@ class ActiveMatch:
     state: MatchState = MatchState.LOBBY_WAIT
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
+    selection_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)
     ready_players: list[int] = field(default_factory=list)
 
     # Draft state
@@ -61,6 +66,7 @@ class ActiveMatch:
     blue_score: int = 0
 
     # Winner voting
+    disputed_by: int | None = None
     winner_votes: dict[int, TeamSide] = field(default_factory=dict)
 
     @staticmethod
@@ -72,7 +78,7 @@ class ActiveMatch:
         match_number: int,
     ) -> "ActiveMatch":
         return ActiveMatch(
-            match_id=uuid4().hex[:6],
+            match_id=uuid4().hex[:12],
             lobby_channel_id=lobby_channel_id,
             players=players,
             channel_prefix=channel_prefix,
@@ -95,7 +101,7 @@ class ActiveMatch:
         return None
 
     def team_vote_counts(self) -> dict[str, int]:
-        counts: dict[str, int] = {"balance": 0, "captains": 0, "randomize": 0}
+        counts: dict[str, int] = {"balance": 0, "captains": 0, "randomize": 0, "choose": 0}
         for v in self.team_votes.values():
             if v in counts:
                 counts[v] += 1

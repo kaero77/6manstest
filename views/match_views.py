@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING
 import discord
 
 from models.match import MatchState, TeamSide
+from services.channel_policy import ChannelRestrictedViewMixin
 from services.embeds import draft_embed, match_ready_embed, team_vote_embed, winner_vote_embed
 
 if TYPE_CHECKING:
@@ -12,11 +13,12 @@ if TYPE_CHECKING:
 
 # ── Lobby Views ────────────────────────────────────────────────────
 
-class LobbyReadyView(discord.ui.View):
+class LobbyReadyView(ChannelRestrictedViewMixin, discord.ui.View):
     def __init__(self, cog: "ScrimCog", match_id: str, missing_players: list | None = None) -> None:
         super().__init__(timeout=900)
         self.cog = cog
         self.match_id = match_id
+        self.allowed_channel_id = cog.config.bot_channel_id
         for player in (missing_players or [])[:22]:
             self.add_item(PingOneMissingPlayerButton(cog, match_id, player.user_id, player.display_name))
 
@@ -27,6 +29,11 @@ class LobbyReadyView(discord.ui.View):
     @discord.ui.button(label="🔔 Ping Missing Players", style=discord.ButtonStyle.danger)
     async def ping_missing(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await self.cog.handle_ping_missing_players(interaction, self.match_id)
+
+
+    @discord.ui.button(label="Decline and cancel lobby", style=discord.ButtonStyle.secondary)
+    async def decline(self, interaction, button):
+        await self.cog.handle_decline(interaction, self.match_id)
 
 
 class PingOneMissingPlayerButton(discord.ui.Button):
@@ -49,11 +56,12 @@ class PingOneMissingPlayerButton(discord.ui.Button):
 TEAM_VOTE_OPTIONS: dict[str, tuple[str, str, discord.ButtonStyle]] = {
     "balance": ("⚖️", "Balance Teams", discord.ButtonStyle.success),
     "captains": ("👑", "Captains Draft", discord.ButtonStyle.primary),
+    "choose": ("", "Choose sides", discord.ButtonStyle.primary),
     "randomize": ("🎲", "Randomize", discord.ButtonStyle.secondary),
 }
 
 
-class TeamVoteView(discord.ui.View):
+class TeamVoteView(ChannelRestrictedViewMixin, discord.ui.View):
     """Live voting view for team selection method.
 
     Each match player clicks one button to cast their vote.
@@ -61,14 +69,20 @@ class TeamVoteView(discord.ui.View):
     When majority is reached (or timeout fires), the winning method is executed.
     """
 
-    def __init__(self, cog: "ScrimCog", match_id: str) -> None:
+    def __init__(self, cog: "ScrimCog", match_id: str, *, match=None) -> None:
         super().__init__(timeout=60)
         self.cog = cog
         self.match_id = match_id
+        self.allowed_channel_id = cog.config.bot_channel_id
         self._finalized = False
+        match = match or self._match()
+        if match and any(p.party_id is not None for p in match.players):
+            self.remove_item(self.vote_captains)
+            self.remove_item(self.vote_choose)
 
     def _check_player(self, interaction: discord.Interaction) -> bool:
-        return interaction.user.id in self._match().all_player_ids
+        match = self._match()
+        return match is not None and interaction.user.id in match.all_player_ids
 
     def _match(self):
         return self.cog.channels.get_match(self.match_id)
@@ -83,6 +97,9 @@ class TeamVoteView(discord.ui.View):
             await interaction.response.send_message("Team selection is not active.", ephemeral=True)
             return
 
+        if option in ("choose", "captains") and any(p.party_id is not None for p in match.players):
+            await interaction.response.send_message("Parties must stay together.", ephemeral=True)
+            return
         match.team_votes[interaction.user.id] = option
 
         winner = match.get_winning_team_vote()
@@ -106,21 +123,31 @@ class TeamVoteView(discord.ui.View):
 
         from services.team_formation import apply_balanced_teams, randomize_teams, start_captain_draft
 
-        if winner == "balance":
-            apply_balanced_teams(match)
-            await interaction.response.edit_message(embed=team_vote_embed(match), view=self)
-            if interaction.guild:
-                await self.cog._finalize_teams_and_create_channels(interaction.guild, match)
+        from services.team_formation import start_choose_teams
 
-        elif winner == "captains":
+        if winner == "choose":
+            start_choose_teams(match)
+            view = SideView(self.cog, self.match_id)
+            await interaction.response.edit_message(embed=view.roster(match), view=view)
+            return
+        if winner == "captains":
             start_captain_draft(match)
-            await interaction.response.edit_message(embed=draft_embed(match), view=DraftPickView(self.cog, self.match_id, match.draft_pool))
-
-        elif winner == "randomize":
+            if match.draft_pool:
+                view = DraftPickView(self.cog, self.match_id, match.draft_pool)
+                await interaction.response.edit_message(embed=draft_embed(match), view=view)
+                return
+        elif winner == "balance":
+            apply_balanced_teams(match)
+        else:
             randomize_teams(match)
-            await interaction.response.edit_message(embed=team_vote_embed(match), view=self)
-            if interaction.guild:
-                await self.cog._finalize_teams_and_create_channels(interaction.guild, match)
+        await self.cog.finish_selection(interaction, match, team_vote_embed(match))
+
+    @discord.ui.button(label="Choose sides", style=discord.ButtonStyle.primary)
+    async def vote_choose(self, interaction, button):
+        if not self._check_player(interaction):
+            await interaction.response.send_message("Only match players can vote.", ephemeral=True)
+            return
+        await self._process_vote(interaction, "choose")
 
     @discord.ui.button(label="⚖️ Balance Teams", style=discord.ButtonStyle.success)
     async def vote_balance(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
@@ -146,11 +173,47 @@ class TeamVoteView(discord.ui.View):
 
 # ── Draft Pick View ─────────────────────────────────────────────────
 
-class DraftPickView(discord.ui.View):
+class SideView(ChannelRestrictedViewMixin, discord.ui.View):
+    def __init__(self, cog, match_id):
+        super().__init__(timeout=300)
+        self.cog = cog
+        self.match_id = match_id
+        self.allowed_channel_id = cog.config.bot_channel_id
+
+    @staticmethod
+    def roster(match):
+        embed = discord.Embed(title="Choose your side", description="Picks are final. Remaining slots fill automatically four minutes after voting began.")
+        for label, team in (("Orange", match.team_orange), ("Blue", match.team_blue)):
+            embed.add_field(name=label, value=" ".join(f"<@{p.user_id}>" for p in team) or "Empty")
+        return embed
+
+    async def pick(self, interaction, side):
+        from services.team_formation import choose_team_side, choose_teams_complete
+
+        match = self.cog.channels.get_match(self.match_id)
+        error = choose_team_side(match, interaction.user.id, side) if match else "Match ended."
+        if error:
+            await interaction.response.send_message(error, ephemeral=True)
+        elif choose_teams_complete(match):
+            await self.cog.finish_selection(interaction, match, self.roster(match))
+        else:
+            await interaction.response.edit_message(embed=self.roster(match), view=self)
+
+    @discord.ui.button(label="Orange", style=discord.ButtonStyle.danger)
+    async def orange(self, interaction, button):
+        await self.pick(interaction, TeamSide.ORANGE)
+
+    @discord.ui.button(label="Blue", style=discord.ButtonStyle.primary)
+    async def blue(self, interaction, button):
+        await self.pick(interaction, TeamSide.BLUE)
+
+
+class DraftPickView(ChannelRestrictedViewMixin, discord.ui.View):
     def __init__(self, cog: "ScrimCog", match_id: str, pool) -> None:
         super().__init__(timeout=600)
         self.cog = cog
         self.match_id = match_id
+        self.allowed_channel_id = cog.config.bot_channel_id
         for player in pool[:25]:
             self.add_item(DraftPlayerButton(cog, match_id, player.user_id, player.display_name))
 
@@ -168,11 +231,18 @@ class DraftPlayerButton(discord.ui.Button):
 
 # ── Winner Vote View ────────────────────────────────────────────────
 
-class WinnerVoteView(discord.ui.View):
+class WinnerVoteView(ChannelRestrictedViewMixin, discord.ui.View):
     def __init__(self, cog: "ScrimCog", match_id: str) -> None:
         super().__init__(timeout=None)
         self.cog = cog
         self.match_id = match_id
+        self.allowed_channel_id = cog.config.bot_channel_id
+        for button, action in zip(self.children, ("dispute", "orange", "blue"), strict=True):
+            button.custom_id = f"match:{match_id}:{action}"
+
+    @discord.ui.button(label="Dispute result", style=discord.ButtonStyle.secondary)
+    async def dispute(self, interaction, button):
+        await self.cog.handle_dispute(interaction, self.match_id)
 
     @discord.ui.button(label="🟧 Vote Orange", style=discord.ButtonStyle.success)
     async def orange_won(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
@@ -191,7 +261,8 @@ def register_persistent_views(bot, cog) -> None:
     # Queue panels are restored by QueueManager.restore_all_panels() in on_ready
     for gid in cog.guild_store.all_guild_ids():
         for ch_id in cog.guild_store.get_ping_buttons(gid):
-            bot.add_view(QueuePingView(cog, ch_id))
+            if ch_id == cog.config.bot_channel_id:
+                bot.add_view(QueuePingView(cog, ch_id))
     for match in cog.channels.all_active_matches():
         if match.state == MatchState.VOTING:
             bot.add_view(WinnerVoteView(cog, match.match_id))

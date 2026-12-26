@@ -11,6 +11,7 @@ class QueuedPlayer:
     rank: Rank
     scrim_mmr: int | None = None
     joined_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    party_id: int | None = None
 
     @property
     def mmr(self) -> int:
