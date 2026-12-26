@@ -129,3 +129,40 @@ class MatchFlow(IsolatedAsyncioTestCase):
         self.assertEqual(match.state, MatchState.DONE)
         self.assertEqual(self.cog.store.get(6).career_wins, 1)
         self.assertEqual(self.cog.store.get(1).career_losses, 1)
+
+    async def test_unavailable_embeds_fall_back_to_text_once(self):
+        match = await self.ready()
+        await self.choose_balance()
+        result = self.chat.send.await_args.kwargs["view"]
+        self.queue.send.reset_mock()
+        error = discord.Forbidden(Mock(status=403, reason="denied"), "embeds")
+        self.queue.send.side_effect = [error, None]
+        with self.assertLogs(level="ERROR"):
+            for m in self.members[:4]:
+                await result.blue_won.callback(self.click(m, self.chat))
+        self.assertIn("/matchhistory", self.queue.send.await_args.args[0])
+        self.assertIn(match.match_id, self.queue.send.await_args.args[0])
+        await result.blue_won.callback(self.click(self.members[4], self.chat))
+        self.assertEqual(len(self.cog.match_history.recent_results()), 1)
+        self.assertEqual(self.queue.send.await_count, 2)
+        self.assertFalse(self.cog.channels.all_active_matches())
+
+    async def test_captains_draft_rejects_out_of_turn_and_completes(self):
+        match = await self.ready()
+        vote = self.chat.send.await_args.kwargs["view"]
+        for member in self.members[:4]:
+            click = self.click(member, self.chat)
+            await vote.vote_captains.callback(click)
+        draft = click.response.edit_message.await_args.kwargs["view"]
+        orange = self.guild.get_member(match.captain_orange_id)
+        blue = self.guild.get_member(match.captain_blue_id)
+        await draft.children[0].callback(self.click(blue, self.chat))
+        self.assertEqual(len(match.draft_pool), 4)
+        for member in [orange, blue, orange, blue]:
+            click = self.click(member, self.chat)
+            await draft.children[0].callback(click)
+            draft = click.response.edit_message.await_args.kwargs["view"]
+        self.assertEqual(match.state, MatchState.VOTING)
+        self.assertEqual(len(match.team_orange), 3)
+        self.assertEqual(len(match.team_blue), 3)
+        self.assertCountEqual(match.team_orange + match.team_blue, match.players)

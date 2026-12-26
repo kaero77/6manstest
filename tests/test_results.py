@@ -63,7 +63,7 @@ class Results(unittest.IsolatedAsyncioTestCase):
         self.cog.store = PlayerStore(root / "players.json")
         self.cog.match_history = MatchHistoryStore(root / "matches.json")
         self.i.guild.id = 100
-        self.i.guild.get_channel.return_value = None
+        self.i.guild.get_channel.return_value = MagicMock(spec=discord.TextChannel)
         self.cog.update_player_discord_roles = AsyncMock(return_value=None)
         for p in self.m.players:
             self.cog.store.rank_check(p.user_id, 1800, Rank.A)

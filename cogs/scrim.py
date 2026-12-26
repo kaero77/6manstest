@@ -644,8 +644,20 @@ class ScrimCog(commands.Cog):
             match.state = MatchState.DONE
 
         lobby = guild.get_channel(match.lobby_channel_id)
-        if isinstance(lobby, discord.TextChannel):
-            await lobby.send(embeds=result_embeds)
+        label = winner.value.title()
+        summary = f"{label} wins{' (forced by admin)' if forced else ''}. Match {match.match_id} saved."
+        fallback = f"{summary} See /matchhistory for player results."
+        if not isinstance(lobby, discord.TextChannel):
+            logging.warning("Result channel unavailable for %s", match.match_id)
+            return fallback
+        try:
+            try:
+                await lobby.send(embeds=result_embeds)
+            except discord.HTTPException:
+                logging.exception("Could not publish result embed for %s", match.match_id)
+                await lobby.send(fallback)
+                return fallback
+
             notices = []
             if promotions:
                 notices.append("**Auto-promotions:**\n" + "\n".join(promotions))
@@ -657,10 +669,12 @@ class ScrimCog(commands.Cog):
                 notices.append("\n".join(role_notifications))
             if notices:
                 await lobby.send("\n".join(notices))
+            return f"{summary} Results posted in the queue channel."
+        except discord.HTTPException:
+            logging.exception("Discord announcement failed after saving %s", match.match_id)
+            return f"{fallback} Discord announcement incomplete."
+        finally:
             await self._refresh_panel(match.lobby_channel_id)
-
-        label = winner.value.title()
-        return f"{label} wins{' (forced by admin)' if forced else ''}. Results posted in the queue channel."
 
     async def handle_queue_join(self, interaction: discord.Interaction, channel_id: int) -> None:
         channel = self.bot.get_channel(channel_id)
