@@ -832,8 +832,7 @@ class ScrimCog(commands.Cog):
                 "`/join` / `/leave` - queue controls\n"
                 "`/party` - invite one or two teammates\n"
                 "`/queue` - repost the queue panel\n"
-                "`/rules` - rank and promotion rules\n"
-                "`/autopromo` - promote when you've earned +150 MMR above your rank floor"
+                "`/rules` - rank and promotion rules"
             ),
             inline=False,
         )
@@ -843,6 +842,7 @@ class ScrimCog(commands.Cog):
                 value=(
                     "`/rankcheck`, `/setrank`, `/assignrlcs`, `/removerank`, `/resetrankcheck`\n"
                     "`/granttrial @player` - start a qualified promotion trial\n"
+                    "`/autopromo @player` - manually promote a player\n"
                     "`/clearqueue`, `/forcestart`, `/forceend`, `/fixscrimaccess`\n"
                     "`/setup queuepanel`, `/setup pingbutton`, `/setup rankrole`, `/setup removerankrole`, `/setup list`"
                 ),
