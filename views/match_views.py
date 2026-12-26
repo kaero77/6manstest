@@ -92,6 +92,10 @@ class TeamVoteView(MatchView):
             self.remove_item(self.vote_captains)
             self.remove_item(self.vote_choose)
 
+    @property
+    def countdown(self) -> str:
+        return f"# ⏳ Voting ends <t:{self.deadline}:R>"
+
     def _check_player(self, interaction: discord.Interaction) -> bool:
         match = self._match()
         return match is not None and interaction.user.id in match.all_player_ids
@@ -124,6 +128,7 @@ class TeamVoteView(MatchView):
             return
 
         await interaction.response.edit_message(
+            content=self.countdown,
             embed=team_vote_embed(match, deadline=self.deadline),
             view=self,
         )
@@ -148,13 +153,13 @@ class TeamVoteView(MatchView):
         if winner == "choose":
             start_choose_teams(match)
             view = SideView(self.cog, self.match_id)
-            await interaction.response.edit_message(embed=view.roster(match), view=view)
+            await interaction.response.edit_message(content=None, embed=view.roster(match), view=view)
             return
         if winner == "captains":
             start_captain_draft(match)
             if match.draft_pool:
                 view = DraftPickView(self.cog, self.match_id, match.draft_pool)
-                await interaction.response.edit_message(embed=draft_embed(match), view=view)
+                await interaction.response.edit_message(content=None, embed=draft_embed(match), view=view)
                 return
         elif winner == "balance":
             apply_balanced_teams(match)

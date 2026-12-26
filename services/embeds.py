@@ -96,15 +96,16 @@ def team_vote_embed(match: ActiveMatch, *, deadline: int | None = None, outcome:
     if outcome:
         status = f"**Voting closed** · {outcome}"
     elif deadline is not None:
-        status += f"\n⏳ Voting ends <t:{deadline}:R>. Without a majority, teams are randomized."
+        status = (f"**60-second vote** · Closes at <t:{deadline}:T>\n"
+                  "Majority wins. Without a majority, teams are randomized.")
     embed = discord.Embed(
         title="🗳️ Team Selection Vote",
         description=(
-            f"Match `{match.match_id}`\n\n"
-            f"{player_list}\n\n"
-            f"{status}"
+            f"{status}\n\n"
+            f"Match `{match.match_id}`\n"
+            f"{player_list}"
         ),
-        color=COLOR_CHARCOAL,
+        color=COLOR_ORANGE if deadline and not outcome else COLOR_CHARCOAL,
     )
     embed.add_field(
         name=f"⚖️ Balance Teams ({counts['balance']})",

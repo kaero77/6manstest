@@ -411,7 +411,7 @@ class ScrimCog(commands.Cog):
                 view.stop()
                 try:
                     await message.edit(
-                        embed=team_vote_embed(match, outcome="No majority · Teams randomized"), view=None
+                        content=None, embed=team_vote_embed(match, outcome="No majority · Teams randomized"), view=None
                     )
                 except discord.HTTPException:
                     logger.exception("Could not close the team vote for %s", match_id)
@@ -455,7 +455,8 @@ class ScrimCog(commands.Cog):
             view = TeamVoteView(self, match.match_id, match=match)
             try:
                 message = await send_to_allowed_channel(
-                    text_ch, match.text_channel_id, embed=team_vote_embed(match, deadline=view.deadline), view=view
+                    text_ch, match.text_channel_id, content=view.countdown,
+                    embed=team_vote_embed(match, deadline=view.deadline), view=view
                 )
                 if message is None:
                     return False
@@ -556,7 +557,7 @@ class ScrimCog(commands.Cog):
         self._cancel_timeout(match.match_id)
         match.state = MatchState.ACTIVE
         try:
-            await interaction.response.edit_message(embed=embed, view=None)
+            await interaction.response.edit_message(content=None, embed=embed, view=None)
         except discord.HTTPException:
             logger.exception("Failed to close team selection")
         await self._finalize_teams_and_create_channels(interaction.guild, match)

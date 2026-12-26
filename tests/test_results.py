@@ -66,6 +66,19 @@ class Results(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(*(self.cog.handle_winner_vote(self.i, "game", TeamSide.BLUE) for _ in range(2)))
         self.cog._finalize_match_winner.assert_awaited_once()
 
+    async def test_two_deciding_players_finalize_only_once(self):
+        self.m.winner_votes = dict.fromkeys(range(3), TeamSide.ORANGE)
+        other = MagicMock(user=MagicMock(id=4), channel=self.i.channel, guild=self.i.guild)
+        other.response.send_message = AsyncMock()
+        other.response.edit_message = AsyncMock()
+        self.i.user.id = 3
+        async def delay(**kwargs):
+            await asyncio.sleep(0)
+        self.i.response.edit_message.side_effect = delay
+        await asyncio.gather(*(self.cog.handle_winner_vote(i, "game", TeamSide.ORANGE)
+                               for i in (self.i, other)))
+        self.cog._finalize_match_winner.assert_awaited_once_with(self.i.guild, self.m, TeamSide.ORANGE)
+
     async def test_controls_and_threshold(self):
         self.assertTrue(WinnerVoteView(self.cog, "game").is_persistent())
         self.assertEqual(self.cog._votes_required(self.m), 4)

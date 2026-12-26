@@ -98,16 +98,19 @@ class MatchFlow(IsolatedAsyncioTestCase):
         sent = self.chat.send.await_args.kwargs
         view = sent["view"]
         stamp = f"<t:{view.deadline}:R>"
-        self.assertIn(stamp, sent["embed"].description)
+        self.assertTrue(sent["content"].startswith("# "))
+        self.assertIn(stamp, sent["content"])
+        self.assertIn(f"<t:{view.deadline}:T>", sent["embed"].description.splitlines()[0])
         click = self.click(self.members[0], self.chat)
         for button in (view.vote_captains, view.vote_randomize):
             await button.callback(click)
-            self.assertIn(stamp, click.response.edit_message.await_args.kwargs["embed"].description)
+            self.assertEqual(sent["content"], click.response.edit_message.await_args.kwargs["content"])
         for member in self.members[1:4]:
             click = self.click(member, self.chat)
             await view.vote_randomize.callback(click)
         closed = click.response.edit_message.await_args.kwargs
         self.assertIsNone(closed["view"])
+        self.assertIsNone(closed["content"])
         self.assertNotIn(stamp, closed["embed"].description)
         self.assertIn("Randomize", closed["embed"].description)
 
@@ -123,6 +126,7 @@ class MatchFlow(IsolatedAsyncioTestCase):
         await self.cog._team_select_timeout(self.guild, match.match_id, view, message)
         self.assertIn("No majority", message.edit.await_args.kwargs["embed"].description)
         self.assertIsNone(message.edit.await_args.kwargs["view"])
+        self.assertIsNone(message.edit.await_args.kwargs["content"])
         self.assertEqual(match.state, MatchState.VOTING)
         self.assertCountEqual(match.team_orange + match.team_blue, match.players)
 
@@ -178,6 +182,7 @@ class MatchFlow(IsolatedAsyncioTestCase):
             await vote.vote_choose.callback(click)
         self.assertEqual(match.state, MatchState.CHOOSING)
         sides = click.response.edit_message.await_args.kwargs["view"]
+        self.assertIsNone(click.response.edit_message.await_args.kwargs["content"])
         for index, member in enumerate(self.members):
             button = sides.orange if index < 3 else sides.blue
             await button.callback(self.click(member, self.chat))
@@ -215,6 +220,7 @@ class MatchFlow(IsolatedAsyncioTestCase):
             click = self.click(member, self.chat)
             await vote.vote_captains.callback(click)
         draft = click.response.edit_message.await_args.kwargs["view"]
+        self.assertIsNone(click.response.edit_message.await_args.kwargs["content"])
         orange = self.guild.get_member(match.captain_orange_id)
         blue = self.guild.get_member(match.captain_blue_id)
         await draft.children[0].callback(self.click(blue, self.chat))
