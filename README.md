@@ -18,11 +18,11 @@ Use `/rules` in Discord to post the full rules embed.
 
 ## Multi-Channel Support
 
-The queue manager supports per-channel queues and prevents a player from joining more than one queue. In this build, `BOT_CHANNEL_ID` restricts bot commands, public messages, queue panels, and component interactions to one channel. Match voice channels can still be created. Queue members and active matches are held in memory and are lost when the process restarts.
+The queue manager supports per-channel queues and prevents a player from joining more than one queue. In this build, `BOT_CHANNEL_ID` restricts bot commands, public messages, queue panels, and component interactions to one channel. Match voice channels can still be created. The allowed queue roster is saved in the existing SQLite QueueManager store and restored after restart when valid. An interrupted live match is cancelled after restart; it is not resumed mid-series, tracked temporary channels are cleaned up, and no MMR is awarded for the interrupted match.
 
 ## Queue Panel (Buttons)
 
-Run `/setup queuepanel` in the configured bot channel to post a persistent **Join Queue** / **Leave Queue** panel. The panel message ID is stored in SQLite and the panel is restored after restart; its player roster is not persisted.
+Run `/setup queuepanel` in the configured bot channel to post a persistent **Join Queue** / **Leave Queue** panel. The panel message ID and waiting queue roster are stored in the existing SQLite QueueManager database and restored after restart.
 
 ## Match Flow
 
@@ -30,9 +30,9 @@ Run `/setup queuepanel` in the configured bot channel to post a persistent **Joi
 2. Players complete the voice ready check.
 3. Players vote for **Balanced**, **Team Captains**, **Randomise**, or **Choose Teams**. Balanced mode minimizes team MMR difference among valid splits; it does not promise a maximum gap. Draft and self-pick modes are not MMR-balanced.
 4. The bot creates temporary orange and blue voice channels. Match chat and result voting stay in the configured bot channel; a temporary text channel is not created.
-5. After the match, players vote **Orange Won** / **Blue Won** in the configured bot channel. For six players, four votes confirm the result. Smaller matches use a majority threshold, capped by the number of players.
-6. The winner and loss update player MMR by **7–13** based on team-average MMR difference. The result is applied once when voting finalizes.
-7. Temporary voice channels are deleted during normal completion and cancellation. A process crash can leave channels for manual cleanup.
+5. After each game, players vote **Orange Won** / **Blue Won** in the configured bot channel. For six players, four votes confirm a game result. Smaller matches use a majority threshold, capped by the number of players.
+6. The series is best-of-five: the first team to three confirmed game wins takes the series. The final score is reported, and winner/loss MMR is applied once at series completion. MMR changes by **7–13** based on team-average MMR difference.
+7. Temporary voice channels are deleted during normal completion and cancellation. If the process restarts mid-match, the bot cancels the match and retries cleanup for tracked channels; the series does not resume.
 
 ## Commands
 
@@ -57,12 +57,15 @@ Run `/setup queuepanel` in the configured bot channel to post a persistent **Joi
 | `/clearqueue` | Clear this channel's queue |
 | `/forcestart` | Start match with current players |
 | `/forceend` | Cancel scrim or force Orange/Blue win |
+| `/revertmatch` | Revert an already recorded match result (staff only; provide a reason) |
+| `/matchaudit` | View recorded staff actions for a match |
 | `/fixscrimaccess` | Fix players who can't see scrim channels |
 | `/setrank @player` | Set rank manually |
 | `/assignrlcs @player <S/X>` | Assign S or X competitive classification |
 | `/resetrankcheck @player` | Allow re-rank-check |
 | `/granttrial @player` | Grant trial for next rank |
 | `/setup queuepanel` | Post join/leave button panel |
+| `/setup validate` | Check required bot permissions, role hierarchy, channel, and intents |
 | `/setup scrimcategory` | Category for temporary voice channels |
 | `/setup rankrole` | Link a rank to a Discord role |
 | `/setup scrimchannel` | Enable queues in this channel (bot still only responds in `BOT_CHANNEL_ID`) |
@@ -75,6 +78,8 @@ Run `/setup queuepanel` in the configured bot channel to post a persistent **Joi
 Both `/setup pingbutton` and `/setup_ping_button` are registered by the loaded cogs. Owner-only commands include `/shutdown_bot` and `/sync_commands`.
 
 The ping cooldown is process-local and resets when the bot restarts. It is a best-effort anti-spam interval, not durable enforcement.
+
+Staff actions that force or revert a result, or freeze a disputed result, record the actor, reason, action, and timestamp in the existing SQLite QueueManager store. `/matchaudit` displays the recent audit trail for a match.
 
 ## Matchmaking scope currently in code
 

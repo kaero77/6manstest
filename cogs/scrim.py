@@ -49,6 +49,7 @@ from services.scrim_channels import (
     resolve_category,
     sanitize_channel_name,
 )
+from services.setup_validation import validate_guild_setup
 from services.team_formation import (
     draft_pick,
 )
@@ -1718,6 +1719,32 @@ class ScrimCog(commands.Cog):
             for ch_id, cfg in sorted(pings.items()):
                 ping_lines.append(f"<#{ch_id}> → <@&{cfg['role_id']}> (cooldown: {cfg['cooldown']}s)")
             embed.add_field(name="Ping Buttons", value="\n".join(ping_lines), inline=False)
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @setup.command(name="validate", description="Check bot permissions, roles, channels, and intents")
+    @app_commands.default_permissions(manage_guild=True)
+    async def setup_validate(self, interaction: discord.Interaction) -> None:
+        if interaction.guild is None:
+            await interaction.response.send_message("Run this check in a server.", ephemeral=True)
+            return
+
+        checks = validate_guild_setup(
+            interaction.guild,
+            interaction.guild.me,
+            self.config,
+            self.guild_store,
+            member_intent=self.bot.intents.members,
+            voice_state_intent=self.bot.intents.voice_states,
+        )
+        embed = discord.Embed(
+            title="6-Mans Setup Preflight",
+            description="Read-only check. Apply the listed fixes, then run `/setup validate` again.",
+            color=discord.Color.green() if all(check.status != "FAIL" for check in checks) else discord.Color.red(),
+        )
+        for check in checks:
+            icon = {"PASS": "✅", "WARN": "⚠️", "FAIL": "❌"}[check.status]
+            embed.add_field(name=f"{icon} {check.label}", value=check.detail[:1024], inline=False)
+        embed.set_footer(text="This check does not change server permissions or bot configuration.")
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     @setup.command(name="pingbutton", description="Set a ping button for this channel")
