@@ -2,9 +2,10 @@
 SSA 6 Mans — Text-based fancy leaderboard with interactive controls.
 """
 
+import asyncio
+import io
 import json
 from pathlib import Path
-from typing import Optional
 
 import discord
 from discord import app_commands
@@ -13,13 +14,90 @@ from discord.ext import commands
 from models.player_store import PlayerProfile
 from models.ranks import Rank
 from models.seasons import season_values
-from services.embeds import FOOTER_TEXT
 from services.channel_policy import ChannelRestrictedViewMixin
+from services.embeds import FOOTER_TEXT
+from services.leaderboard_drawer import render as render_leaderboard
 
 STATE_PATH = Path("data/leaderboard_state.json")
 PER_PAGE = 10
 
 MEDAL = {1: "\U0001f947", 2: "\U0001f948", 3: "\U0001f949"}
+STAT_LABELS = {
+    "mmr": "MMR", "wins": "Wins", "winrate": "Win Rate %", "streak": "Streak",
+    "season_mmr": "Season MMR", "season_winrate": "Season Win Rate",
+}
+
+
+async def _leaderboard_file(guild: discord.Guild, profiles: list[PlayerProfile]) -> discord.File | None:
+    """Build the leaderboard image, using Discord avatars when available."""
+    from PIL import Image
+
+    async def avatar_for(profile: PlayerProfile):
+        member = guild.get_member(profile.user_id)
+        if member is None:
+            return None
+        try:
+            return await member.display_avatar.with_size(64).read()
+        except (discord.HTTPException, OSError):
+            return None
+
+    avatar_data = await asyncio.gather(*(avatar_for(profile) for profile in profiles))
+    rows = []
+    for profile, raw_avatar in zip(profiles, avatar_data):
+        avatar = None
+        if raw_avatar:
+            try:
+                avatar = Image.open(io.BytesIO(raw_avatar)).convert("RGBA")
+            except (OSError, ValueError):
+                avatar = None
+        member = guild.get_member(profile.user_id)
+        rows.append({
+            "user_id": profile.user_id,
+            "username": member.display_name if member else f"Player {profile.user_id}",
+            "rank_label": profile.rank.value if profile.rank else "?",
+            "avatar": avatar,
+            "mmr": profile.effective_mmr,
+            "wins": profile.wins,
+            "losses": profile.losses,
+            "win_rate": profile.wins / profile.games_played * 100 if profile.games_played else 0,
+            "streak": profile.current_streak,
+            "rank_change": None,
+        })
+    image_data = await asyncio.to_thread(render_leaderboard, rows)
+    return discord.File(io.BytesIO(image_data), filename="leaderboard.png")
+
+
+def _metric_value(profile: PlayerProfile, stat: str) -> str:
+    if stat == "wins":
+        return f"{profile.wins} wins"
+    if stat == "winrate":
+        rate = profile.wins / profile.games_played * 100 if profile.games_played else 0
+        return f"{rate:.1f}% win rate"
+    if stat == "streak":
+        return f"{profile.current_streak:+d} streak"
+    if stat in {"season_mmr", "season_winrate"}:
+        games, wins, _, delta = season_values(profile)
+        if stat == "season_winrate":
+            rate = wins / games * 100 if games else 0
+            return f"{rate:.1f}% season win rate"
+        return f"{delta:+d} season MMR"
+    return f"{profile.effective_mmr} MMR"
+
+
+def _leaderboard_embed(rank_value: str, profiles: list[PlayerProfile], page: int, total_pages: int, stat: str) -> discord.Embed:
+    metric = STAT_LABELS.get(stat, "MMR")
+    standings = "\n".join(
+        f"**#{(page - 1) * PER_PAGE + index}** <@{profile.user_id}> · `{_metric_value(profile, stat)}`"
+        for index, profile in enumerate(profiles, start=1)
+    )
+    embed = discord.Embed(
+        title=f"🏆 Rank {rank_value} Leaderboard",
+        description=f"Sorted by **{metric}** · {len(profiles)} players on this page\n\n{standings}\n\nUse the menus below to change the stat or page.",
+        color=0x5865F2,
+    )
+    embed.set_image(url="attachment://leaderboard.png")
+    embed.set_footer(text=f"{FOOTER_TEXT}  ·  Page {page}/{total_pages}  ·  Avatar images may be omitted if unavailable")
+    return embed
 
 
 def _load_state() -> dict:
@@ -94,7 +172,7 @@ def _build_leaderboard_text(
         elif p.current_streak < 0:
             streak_str = f"\U0001f480{abs(p.current_streak)}"
 
-        season_games, season_wins, season_losses, season_delta = season_values(p)
+        _, season_wins, season_losses, season_delta = season_values(p)
         seasonal = f" `{season_wins}-{season_losses} {season_delta:+d}`" if stat in {"season_mmr", "season_winrate"} else ""
         lines.append(
             f"{medal} `{rank_str:<3}` {arrow} `{name:<18}` `{mmr} MMR` `{record:<5}`{seasonal} {streak_str}"
@@ -124,7 +202,7 @@ class LeaderboardView(ChannelRestrictedViewMixin, discord.ui.View):
         self.page = page
 
         total_pages = max(1, (len(all_profiles) + PER_PAGE - 1) // PER_PAGE)
-        stat_opts = {"mmr": "MMR", "wins": "Wins", "winrate": "Win Rate %", "streak": "Streak", "season_mmr": "Season MMR", "season_winrate": "Season Win Rate"}
+        stat_opts = STAT_LABELS
 
         self.stat_select = discord.ui.Select(
             placeholder=f"Sort by: {stat_opts.get(stat, 'MMR')}",
@@ -133,9 +211,11 @@ class LeaderboardView(ChannelRestrictedViewMixin, discord.ui.View):
         self.stat_select.callback = self._on_stat_change
         self.add_item(self.stat_select)
 
+        page_start = max(1, min(page - 12, total_pages - 24))
+        page_end = min(total_pages, page_start + 24)
         self.page_select = discord.ui.Select(
             placeholder=f"Page {page}/{total_pages}",
-            options=[discord.SelectOption(label=f"Page {i}", value=str(i), default=(i == page)) for i in range(1, total_pages + 1)],
+            options=[discord.SelectOption(label=f"Page {i}", value=str(i), default=(i == page)) for i in range(page_start, page_end + 1)],
         )
         self.page_select.callback = self._on_page_change
         self.add_item(self.page_select)
@@ -171,25 +251,21 @@ class LeaderboardView(ChannelRestrictedViewMixin, discord.ui.View):
             o.default = (o.value == self.stat)
 
         self.page_select.placeholder = f"Page {page}/{total_pages}"
+        page_start = max(1, min(page - 12, total_pages - 24))
+        page_end = min(total_pages, page_start + 24)
         self.page_select.options = [
             discord.SelectOption(label=f"Page {i}", value=str(i), default=(i == page))
-            for i in range(1, total_pages + 1)
+            for i in range(page_start, page_end + 1)
         ]
 
         member_map = {
             p.user_id: (guild.get_member(p.user_id).display_name if guild.get_member(p.user_id) else "Unknown Player")
             for p in page_profiles
         }
-        state = _load_state()
-        text = _build_leaderboard_text(page_profiles, state, member_map, self.stat)
-
-        embed = discord.Embed(
-            title=f"\U0001f3c6 Rank {self.rank_value} Leaderboard",
-            description=text,
-            color=0x2B2D31,
-        )
-        embed.set_footer(text=f"{FOOTER_TEXT}  \u00b7  Page {page}/{total_pages}  \u00b7  Sort: {stat_opts.get(self.stat, 'MMR')}")
-        await interaction.followup.edit_message(interaction.message.id, embed=embed, view=self)
+        _build_leaderboard_text(page_profiles, _load_state(), member_map, self.stat)
+        embed = _leaderboard_embed(self.rank_value, page_profiles, page, total_pages, self.stat)
+        attachment = await _leaderboard_file(guild, page_profiles)
+        await interaction.followup.edit_message(interaction.message.id, attachments=[attachment], embed=embed, view=self)
 
 
 class LeaderboardCog(commands.Cog):
@@ -205,7 +281,7 @@ class LeaderboardCog(commands.Cog):
     ])
     async def leaderboard(
         self, interaction: discord.Interaction,
-        rank: Optional[app_commands.Choice[str]] = None,
+        rank: app_commands.Choice[str] | None = None,
     ) -> None:
         if interaction.guild is None:
             return
@@ -230,14 +306,10 @@ class LeaderboardCog(commands.Cog):
             p.user_id: (interaction.guild.get_member(p.user_id).display_name if interaction.guild.get_member(p.user_id) else "Unknown Player")
             for p in page_profiles
         }
-        text = _build_leaderboard_text(page_profiles, state, member_map)
-
-        embed = discord.Embed(
-            title=f"\U0001f3c6 Rank {rank_value} Leaderboard",
-            description=text,
-            color=0x2B2D31,
-        )
-        embed.set_footer(text=f"{FOOTER_TEXT}  \u00b7  Page 1/{total_pages}  \u00b7  Sort: MMR")
+        _build_leaderboard_text(page_profiles, state, member_map)
+        embed = _leaderboard_embed(rank_value, page_profiles, 1, total_pages, "mmr")
+        attachment = await _leaderboard_file(interaction.guild, page_profiles)
 
         view = LeaderboardView(self, interaction.guild.id, all_profiles, rank_value)
-        await interaction.followup.send(embed=embed, view=view)
+        await interaction.followup.send(embed=embed, file=attachment, view=view)
+
