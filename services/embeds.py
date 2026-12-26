@@ -74,7 +74,7 @@ def lobby_ready_embed(match: ActiveMatch) -> discord.Embed:
     return embed
 
 
-def team_vote_embed(match: ActiveMatch) -> discord.Embed:
+def team_vote_embed(match: ActiveMatch, *, deadline: int | None = None, outcome: str | None = None) -> discord.Embed:
     counts = match.team_vote_counts()
     total = len(match.players)
     voted_ids = set(match.team_votes.keys())
@@ -92,12 +92,17 @@ def team_vote_embed(match: ActiveMatch) -> discord.Embed:
         for i, p in enumerate(match.players)
     )
 
+    status = "**Vote for how to split teams.** Majority wins."
+    if outcome:
+        status = f"**Voting closed** · {outcome}"
+    elif deadline is not None:
+        status += f"\n⏳ Voting ends <t:{deadline}:R>. Without a majority, teams are randomized."
     embed = discord.Embed(
         title="🗳️ Team Selection Vote",
         description=(
             f"Match `{match.match_id}`\n\n"
             f"{player_list}\n\n"
-            f"**Vote for how to split teams.** Majority wins. Auto-randomizes in 60s if no majority."
+            f"{status}"
         ),
         color=COLOR_CHARCOAL,
     )
@@ -122,7 +127,10 @@ def team_vote_embed(match: ActiveMatch) -> discord.Embed:
         embed.remove_field(3)
         embed.remove_field(1)
         embed.description += "\nParties stay together. Only balanced and random splits are available."
-    embed.add_field(name="📊 Voting", value=f"**{len(voted_ids)}/{total}** voted — **{remaining}** remaining", inline=False)
+    tally = f"**{len(voted_ids)}/{total}** voted"
+    if not outcome:
+        tally += f" — **{remaining}** remaining"
+    embed.add_field(name="📊 Voting", value=tally, inline=False)
     _apply_footer(embed)
     return embed
 

@@ -1,3 +1,5 @@
+import asyncio
+import time
 from typing import TYPE_CHECKING
 
 import discord
@@ -69,7 +71,9 @@ class TeamVoteView(ChannelRestrictedViewMixin, discord.ui.View):
     """
 
     def __init__(self, cog: "ScrimCog", match_id: str, *, match=None) -> None:
-        super().__init__(timeout=60)
+        super().__init__(timeout=65)  # Safety cleanup only. The match task owns the deadline.
+        self.deadline = round(time.time() + 60)
+        self.vote_lock = asyncio.Lock()
         self.cog = cog
         self.match_id = match_id
         self.allowed_channel_id = cog.config.bot_channel_id
@@ -87,7 +91,11 @@ class TeamVoteView(ChannelRestrictedViewMixin, discord.ui.View):
         return self.cog.channels.get_match(self.match_id)
 
     async def _process_vote(self, interaction: discord.Interaction, option: str) -> None:
-        if self._finalized:
+        async with self.vote_lock:
+            await self._record_vote(interaction, option)
+
+    async def _record_vote(self, interaction: discord.Interaction, option: str) -> None:
+        if self._finalized or time.time() >= self.deadline:
             await interaction.response.send_message("Voting has already concluded.", ephemeral=True)
             return
 
@@ -107,7 +115,7 @@ class TeamVoteView(ChannelRestrictedViewMixin, discord.ui.View):
             return
 
         await interaction.response.edit_message(
-            embed=team_vote_embed(match),
+            embed=team_vote_embed(match, deadline=self.deadline),
             view=self,
         )
         await interaction.followup.send(
@@ -117,6 +125,7 @@ class TeamVoteView(ChannelRestrictedViewMixin, discord.ui.View):
 
     async def _finalize_vote(self, interaction: discord.Interaction, match, winner: str) -> None:
         self._finalized = True
+        self.stop()
         for child in self.children:
             child.disabled = True
 
@@ -142,7 +151,9 @@ class TeamVoteView(ChannelRestrictedViewMixin, discord.ui.View):
             apply_balanced_teams(match)
         else:
             randomize_teams(match)
-        await self.cog.finish_selection(interaction, match, team_vote_embed(match))
+        await self.cog.finish_selection(
+            interaction, match, team_vote_embed(match, outcome=TEAM_VOTE_OPTIONS[winner][1])
+        )
 
     @discord.ui.button(label="Choose sides", style=discord.ButtonStyle.primary)
     async def vote_choose(self, interaction, button):
