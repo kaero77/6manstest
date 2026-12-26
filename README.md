@@ -22,7 +22,7 @@ The runtime channel policy accepts bot commands and public messages in the singl
 
 ## Queue Panel (Buttons)
 
-Run `/setup queuepanel` in the configured bot channel to post a persistent **Join Queue** / **Leave Queue** panel. It shows capacity, player rank and MMR, and relative wait time. Join and leave confirmations are private. The panel message ID and waiting roster use the existing SQLite QueueManager store and recover after restart.
+Run `/setup queuepanel` in the configured bot channel to post a persistent **Join Queue** / **Leave Queue** panel. It shows capacity, player rank and MMR, and relative wait time. Waiting entries expire after one hour, including after a restart; players receive a DM if their server settings allow it. Join and leave confirmations are private. The panel message ID and waiting roster use the existing SQLite QueueManager store and recover after restart.
 
 Player-facing embeds use a shared SSA 6 Mans visual header, section labels, palette, and footer. Match, team selection, profile, and staff cards keep their next action and key stats near the top. The leaderboard uses circular player avatars, a highlighted top three, and aligned MMR and record columns.
 

@@ -12,8 +12,8 @@ HELP_CONTENT = {
     "queue": (
         "👥 Queue",
         (
-            "Join when you’re ready. The panel shows the roster and wait times; leave if you can’t play. "
-            "You can only be in one queue or match at a time."
+            "Join when you’re ready. The panel shows the roster and wait times. Queue entries expire after an hour; "
+            "you can only be in one queue or match at a time."
         ),
     ),
     "match": (

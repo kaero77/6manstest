@@ -16,7 +16,7 @@ def build_queue_embed(channel_id: int, queue_size: int, players: list, active_ma
     state = "Full · opening match room" if filled >= queue_size else "Open"
     description = (
         f"**{filled:02} / {queue_size:02}**  ·  {state}\n"
-        f"`{bar}`"
+        f"`{bar}`  ·  entries expire after 1 hour"
     )
     if active_matches:
         description += f"  ·  {active_matches} live"

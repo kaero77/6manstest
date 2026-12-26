@@ -70,6 +70,8 @@ if TYPE_CHECKING:
     from queue_manager import QueueManager
 
 logger = logging.getLogger(__name__)
+QUEUE_INACTIVITY_TIMEOUT = timedelta(hours=1)
+QUEUE_EXPIRY_CHECK_INTERVAL_SECONDS = 60
 
 
 def is_owner_or_admin(interaction: discord.Interaction) -> bool:
@@ -99,12 +101,72 @@ class ScrimCog(commands.Cog):
         self.channels = ChannelQueueManager(max_size=config.queue_size)
         self._opening: set[int] = set()
         self._timeout_tasks: dict[str, asyncio.Task] = {}
+        self._queue_expiry_task: asyncio.Task | None = None
         self.queue_manager: QueueManager | None = None
         self.match_history = MatchHistoryStore()
         for entry in self.match_history.pending_results():
             self.channels.result_locks.update(entry.snapshots)
             logger.warning("Unresolved match %s in guild %s. Use /recoverresult.", entry.match_id, entry.guild_id)
         self._startup_recovery_ids: set[str] = set()
+
+    async def cog_load(self) -> None:
+        self._queue_expiry_task = asyncio.create_task(self._queue_expiry_loop())
+
+    def cog_unload(self) -> None:
+        if self._queue_expiry_task is not None:
+            self._queue_expiry_task.cancel()
+
+    async def _queue_expiry_loop(self) -> None:
+        try:
+            await self.bot.wait_until_ready()
+            while not self.bot.is_closed():
+                await self.expire_inactive_queued_players()
+                await asyncio.sleep(QUEUE_EXPIRY_CHECK_INTERVAL_SECONDS)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Queue inactivity cleanup stopped unexpectedly")
+
+    async def expire_inactive_queued_players(self, *, now: datetime | None = None) -> int:
+        """Remove queue entries waiting for an hour and privately notify those players."""
+        expired_by_channel = self.channels.inactive_queue_players(
+            now=now,
+            inactive_for=QUEUE_INACTIVITY_TIMEOUT,
+        )
+        removed_count = 0
+        for channel_id, expired_players in expired_by_channel.items():
+            queue = self.channels.get_queue(channel_id)
+            expired_ids = {player.user_id for player in expired_players}
+            remaining = [player for player in queue.list_players() if player.user_id not in expired_ids]
+
+            if self.queue_manager is not None:
+                try:
+                    self.queue_manager.save_queue_roster(channel_id, remaining)
+                except sqlite3.Error:
+                    logger.exception("Could not persist inactivity cleanup for queue %s", channel_id)
+                    continue
+
+            for player in expired_players:
+                if self.channels.leave(channel_id, player.user_id) is not None:
+                    removed_count += 1
+
+            channel = self.bot.get_channel(channel_id)
+            guild = getattr(channel, "guild", None)
+            for player in expired_players:
+                member = guild.get_member(player.user_id) if guild is not None else None
+                if member is None:
+                    continue
+                try:
+                    await member.send(
+                        "You were removed from the 6 Mans queue after an hour waiting. "
+                        "Join again whenever you’re ready to play."
+                    )
+                except (discord.Forbidden, discord.HTTPException):
+                    logger.info("Could not DM player %s about queue expiry", player.user_id)
+
+            await self._refresh_panel(channel_id)
+            logger.info("Removed %s inactive player(s) from queue %s", len(expired_players), channel_id)
+        return removed_count
 
     def prepare_startup_recovery(self) -> None:
         if self.queue_manager is not None:
