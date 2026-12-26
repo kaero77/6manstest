@@ -1,4 +1,4 @@
-"""Restrict public bot output and interactions to the configured test channel."""
+"""Guard messages and components with their intended channels."""
 
 import logging
 
@@ -13,7 +13,7 @@ async def send_to_allowed_channel(
     *args,
     **kwargs,
 ) -> discord.Message | None:
-    """Send only when the destination is the configured bot channel."""
+    """Send only when the destination is the intended channel."""
     channel_id = getattr(channel, "id", None)
     if channel_id != allowed_channel_id:
         logger.info("Suppressed bot message to disallowed channel %s", channel_id)
@@ -26,14 +26,14 @@ async def send_to_allowed_channel(
 
 
 class ChannelRestrictedViewMixin:
-    """Reject interactions with views outside the one allowed channel."""
+    """Recheck saved channel access on every click, including after removal."""
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if interaction.channel_id == getattr(self, "allowed_channel_id", None):
+        if (interaction.guild and interaction.channel_id == self.allowed_channel_id
+                and interaction.client.guild_store.is_scrim_channel(interaction.guild.id, interaction.channel_id)):
             return True
         if not interaction.response.is_done():
-            allowed_channel_id = getattr(self, "allowed_channel_id", None)
             await interaction.response.send_message(
-                f"This bot is restricted to <#{allowed_channel_id}>.", ephemeral=True
+                "This control is unavailable in this channel.", ephemeral=True
             )
         return False

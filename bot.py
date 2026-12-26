@@ -25,23 +25,33 @@ logger = logging.getLogger("scrim-bot")
 
 class ChannelRestrictedCommandTree(app_commands.CommandTree):
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        allowed_channel_id = self.client.config.bot_channel_id
-        if interaction.channel_id == allowed_channel_id:
-            return True
-        # Only match moderation commands may leave the configured queue channel.
-        cog = getattr(self.client, "scrim_cog", None)
-        if (cog and interaction.channel_id and interaction.type == discord.InteractionType.application_command
-                and (interaction.data or {}).get("name") in {"forceend", "fixscrimaccess"}):
-            match = cog.channels.find_match_in_channel(interaction.channel_id)
-            if (match and match.lobby_channel_id == allowed_channel_id
-                    and match.text_channel_id == interaction.channel_id):
+        guild = interaction.guild
+        cid = interaction.channel_id
+        data = interaction.data or {}
+        reason = "This channel is disabled. Staff can run `/setup queuepanel` here."
+        if guild and cid and isinstance(interaction.channel, discord.TextChannel):
+            store = self.client.guild_store
+            cog = self.client.scrim_cog
+            match = cog.channels.find_match_in_channel(cid) if cog else None
+            if match and match.text_channel_id == cid:
+                if (data.get("name") in {"forceend", "fixscrimaccess"}
+                        and store.is_scrim_channel(guild.id, match.lobby_channel_id)):
+                    return True
+                reason = "Use the queue channel for this command."
+            elif data.get("name") == "setup" and not interaction.permissions.manage_guild:
+                reason = "You need Manage Server to configure this bot."
+            elif store.is_scrim_channel(guild.id, cid):
                 return True
+            elif data.get("name") == "setup" and interaction.type == discord.InteractionType.application_command:
+                options = data.get("options", [])
+                if len(options) == 1 and options[0].get("name") in {"scrimchannel", "queuepanel"}:
+                    return True
         if not interaction.response.is_done():
             if interaction.type == discord.InteractionType.autocomplete:
                 await interaction.response.autocomplete([])
             else:
                 await interaction.response.send_message(
-                    f"This bot is restricted to <#{allowed_channel_id}>.", ephemeral=True
+                    reason, ephemeral=True
                 )
         return False
 
@@ -129,7 +139,7 @@ class ScrimBot(commands.Bot):
             self._guilds_synced = not sync_failed
             if sync_failed and not self._sync_failure_reported:
                 channel = self.get_channel(self.config.bot_channel_id)
-                if channel is not None:
+                if isinstance(channel, discord.TextChannel) and self.guild_store.is_scrim_channel(channel.guild.id, channel.id):
                     try:
                         await send_to_allowed_channel(
                             channel,
@@ -145,7 +155,7 @@ class ScrimBot(commands.Bot):
 
         for gid in self.guild_store.all_guild_ids():
             for ch_id in self.guild_store.get_ping_buttons(gid):
-                if ch_id == self.config.bot_channel_id:
+                if self.guild_store.is_scrim_channel(gid, ch_id):
                     self.add_view(QueuePingView(self.scrim_cog, ch_id))
 
         if self.queue_manager is not None:

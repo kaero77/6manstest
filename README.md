@@ -18,11 +18,11 @@ Use `/rules` in Discord to post the full rules embed.
 
 ## Queue and Channel Scope
 
-The runtime channel policy accepts bot commands and public messages in the single configured `BOT_CHANNEL_ID`. The storage supports per-channel queue records, but multi-channel queue use is currently disabled by the runtime policy. `/setup scrimchannel` can enable only the configured bot channel; `/setup list` shows saved channels separately from the active queue channel. A player cannot join more than one queue. Match controls work in the private room for their match, and staff can use `/forceend` and `/fixscrimaccess` there. The allowed queue roster is saved in the existing SQLite QueueManager store and restored after restart when valid. An interrupted live match is cancelled after restart; it is not resumed mid-series, tracked temporary channels are cleaned up, and no MMR is awarded for the interrupted match.
+Channels start disabled. A member with **Manage Server** can run `/setup queuepanel` in each server text channel that needs a queue. Use `/setup scrimchannel` to enable commands without posting a panel. Existing saved channels stay enabled across restarts. Use `/setup list` to check them. Each enabled channel has an independent queue. A player cannot join more than one queue. Match controls work in the private room for their match, and staff can use `/forceend` and `/fixscrimaccess` there. The allowed queue roster is saved in the existing SQLite QueueManager store and restored after restart when valid. An interrupted live match is cancelled after restart; it is not resumed mid-series, tracked temporary channels are cleaned up, and no MMR is awarded for the interrupted match.
 
 ## Queue Panel (Buttons)
 
-Run `/setup queuepanel` in the configured bot channel to post a persistent **Join Queue** / **Leave Queue** / **My Queue Status** panel. The panel shows slots filled out of six, each player's rank and MMR, and a live relative join time. **My Queue Status** privately shows your queue position and wait. Joining and leaving gives private confirmation; routine joins no longer add a public chat message. The panel message ID and waiting queue roster are stored in the existing SQLite QueueManager database and restored after restart.
+Run `/setup queuepanel` in each intended queue channel to post a persistent **Join Queue** / **Leave Queue** / **My Queue Status** panel. The panel shows slots filled out of six, each player's rank and MMR, and a live relative join time. **My Queue Status** privately shows your queue position and wait. Joining and leaving gives private confirmation; routine joins no longer add a public chat message. The panel message ID and waiting queue roster are stored in the existing SQLite QueueManager database and restored after restart.
 
 Player-facing embeds use a shared SSA 6 Mans visual header, section labels, palette, and footer. Match, team selection, profile, and staff cards keep their next action and key stats near the top. The leaderboard uses circular player avatars, a highlighted top three, and aligned MMR and record columns.
 
@@ -71,7 +71,7 @@ Player-facing embeds use a shared SSA 6 Mans visual header, section labels, pale
 | `/setup validate` | Check required bot permissions, role hierarchy, channel, and intents |
 | `/setup scrimcategory` | Category for temporary match channels |
 | `/setup rankrole` | Link a rank to a Discord role |
-| `/setup scrimchannel` | Enable 6-mans in the configured `BOT_CHANNEL_ID` channel |
+| `/setup scrimchannel` | Enable commands in this channel without posting a panel |
 | `/setup pingbutton` | Configure the ping role and cooldown |
 | `/setup list` | Show guild configuration |
 | `/setup ranks set` | Configure MMR rank-role tiers |
@@ -123,12 +123,12 @@ python bot.py
 ### First-time server setup
 
 1. Create Discord roles: `Rank A`, `Rank B`, `Rank C`, `Rank D`, `Rank E`, `Rank S`, `Rank X`
-2. In `#6-mans-bot-test`, run `/setup queuepanel` to post the persistent queue panel.
+2. With Manage Server, open each intended queue channel and run `/setup queuepanel` to post the persistent queue panel.
 3. Link roles there: `/setup rankrole rank:A role:@Rank A` (repeat for each rank).
 4. Post rules: `/rules`
 5. In that same channel, run `/setup validate` as a server member with **Manage Server**. The bot must be online and its guild commands synced. The result is visible only to you; apply any listed fixes and run it again.
 
-`/setup validate` is read-only. It checks the bot's configured text channel and channel permissions, server permissions for channel creation and moving members, requested gateway intents, and linked rank-role availability/hierarchy. It cannot change Discord permissions or verify that an external host is healthy.
+`/setup validate` is read-only. It checks the current text channel and channel permissions, server permissions for channel creation and moving members, requested gateway intents, and linked rank-role availability/hierarchy. It cannot change Discord permissions or verify that an external host is healthy.
 
 ## Configuration
 
@@ -137,9 +137,9 @@ python bot.py
 | `DISCORD_TOKEN` | Bot token |
 | `GUILD_ID` | Optional legacy data-migration server ID; current slash commands sync to joined guilds |
 | `QUEUE_SIZE` | Players per match (default 6) |
-| `BOT_CHANNEL_ID` | Only channel where bot commands and public messages are allowed (default `1513937364106477650`) |
+| `BOT_CHANNEL_ID` | Optional sync warning destination. Must also be enabled through setup. |
 
-The bot is restricted in code to the configured `BOT_CHANNEL_ID`. Slash commands and persistent buttons used elsewhere are rejected, queue panels in other channels are not restored, and match chat stays in the allowed channel. Match voice channels can still be created and managed. Verify actual server behavior after deployment.
+Run `/setup removescrimchannel` in a channel to disable it and clear its waiting queue. Finish any active matches there first. Removing the last channel disables all ordinary commands until staff enable a channel again. No restart is required for these commands.
 
 Numeric settings are validated at startup. Invalid `QUEUE_SIZE`, `BOT_CHANNEL_ID`, or `GUILD_ID` values stop startup with the setting name and expected format. Leave `GUILD_ID` blank when no legacy data migration is needed.
 
@@ -147,8 +147,8 @@ Numeric settings are validated at startup. Invalid `QUEUE_SIZE`, `BOT_CHANNEL_ID
 
 - **The bot does not start:** Check that `DISCORD_TOKEN` is set and numeric settings contain whole numbers. Keep `.env` beside `bot.py` and check the host logs for the exact validation message.
 - **Slash commands are missing:** Confirm the bot is online in the server, then check startup logs for guild command sync errors. The bot retries a failed sync after reconnecting.
-- **`/setup validate` reports a problem:** Run it in the configured `BOT_CHANNEL_ID` channel as a server member with Manage Server, apply each listed Discord permission or role fix, then run it again.
-- **The bot says it is restricted to another channel:** Set `BOT_CHANNEL_ID` to the intended text channel ID and restart the bot. The code intentionally blocks other channels.
+- **`/setup validate` reports a problem:** Run it in the enabled queue channel as a server member with Manage Server, apply each listed Discord permission or role fix, then run it again.
+- **The channel is disabled.** A member with Manage Server can run `/setup queuepanel` there.
 - **A queue panel is missing or outdated:** Use `/setup queuepanel` to recreate it, then check the bot has View Channel, Send Messages, Embed Links, and Read Message History in that channel.
 
 ## Operations and backups

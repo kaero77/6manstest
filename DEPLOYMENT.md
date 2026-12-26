@@ -2,8 +2,7 @@
 
 The repository does not select a hosting provider. Run the bot as one managed
 process on a host that supports a persistent writable volume. Store
-`DISCORD_TOKEN` in the host's secret manager, and provide `QUEUE_SIZE` and
-`BOT_CHANNEL_ID` as environment variables. `GUILD_ID` is optional and only used
+`DISCORD_TOKEN` in the host's secret manager, and set `QUEUE_SIZE` as needed. `GUILD_ID` is optional and only used
 to migrate legacy single-server data. Do not commit a
 real `.env` file or a `data/` directory.
 
@@ -46,9 +45,9 @@ on a copy before depending on it for production recovery.
 
 ## Current operational limits
 
-- `BOT_CHANNEL_ID` defaults to `1513937364106477650`; channel behavior is only
-  enforced by the code. A deployed bot still needs a real-guild check to verify
-  that the configured channel ID and Discord permission overwrites are correct.
+- Enable each queue with `/setup queuepanel` in that text channel. Manage Server
+  is required. The optional `BOT_CHANNEL_ID` setting only directs sync warnings
+  to an already enabled channel. Check permissions with `/setup validate`.
 - Waiting queue rosters are restored from SQLite after restart. Interrupted
   matches are cancelled rather than resumed; cleanup retries tracked temporary
   channels and does not award MMR for an unfinished series.

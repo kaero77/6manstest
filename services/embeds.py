@@ -92,9 +92,15 @@ def _lobby_deadline_text(match: ActiveMatch) -> str:
     return f"<t:{int(deadline.timestamp())}:R>."
 
 
+def _vote_meter(count: int, required: int) -> str:
+    filled = min(count, required)
+    return f"**{count} / {required}**  `{'■' * filled}{'□' * (required - filled)}`"
+
+
 def team_vote_embed(match: ActiveMatch, *, deadline: int | None = None, outcome: str | None = None) -> discord.Embed:
     counts = match.team_vote_counts()
     total = len(match.players)
+    required = total // 2 + 1
     voted_ids = set(match.team_votes.keys())
     remaining = total - len(voted_ids)
 
@@ -107,10 +113,10 @@ def team_vote_embed(match: ActiveMatch, *, deadline: int | None = None, outcome:
     if outcome:
         status = f"**Vote closed**  ·  {outcome}"
     elif deadline is not None:
-        status = (f"Closes <t:{deadline}:T>  ·  <t:{deadline}:R>  ·  {remaining} still to vote\n"
+        status = (f"Closes <t:{deadline}:T>  ·  <t:{deadline}:R>\n"
                   "No majority by the deadline? Teams are randomized.")
     embed = discord.Embed(
-        title="Choose Team Format",
+        title=f"Choose Team Format  ·  {len(voted_ids)}/{total} voted",
         description=(
             f"{status}\n"
             f"Match `{match.match_id}`"
@@ -127,16 +133,13 @@ def team_vote_embed(match: ActiveMatch, *, deadline: int | None = None, outcome:
     if has_parties:
         choices = [choice for choice in choices if choice[0] in {"BALANCED", "RANDOM"}]
         embed.description += "\nParty members stay together; only balanced and random teams are available."
-    embed.add_field(
-        name="VOTE STATUS",
-        value=f"**{len(voted_ids)} / {total} voted**  ·  {remaining} remaining",
-        inline=False,
-    )
+    if not outcome:
+        embed.description += f"  ·  **{required} votes to win**  ·  {remaining} remaining"
     embed.add_field(
         name="TEAM FORMATS",
-        value="\n".join(f"{emoji} **{label}**  ·  {count} vote{'s' if count != 1 else ''}"
+        value="\n".join(f"{_vote_meter(count, required)}  {emoji} **{label}**"
                          for label, emoji, count in choices),
-        inline=True,
+        inline=False,
     )
     embed.add_field(name="PLAYERS", value=player_list or "No players", inline=True)
     _apply_footer(embed, "TEAM SELECTION")
@@ -198,15 +201,17 @@ def winner_vote_embed(match, votes_required: int) -> discord.Embed:
     blue_voters_text = " ".join(f"<@{uid}>" for uid in blue_voters) or "None"
 
     embed = discord.Embed(
-        title="Confirm the Match Result",
+        title=f"Confirm the Match Result  ·  {len(match.winner_votes)}/{len(match.players)} voted",
         description=(
-            f"Match `{match.match_id}`  ·  Series score **{match.orange_score} – {match.blue_score}**\n"
+            f"🟧 **Orange**  {_vote_meter(len(orange_voters), votes_required)}\n"
+            f"🟦 **Blue**  {_vote_meter(len(blue_voters), votes_required)}\n\n"
+            f"Match `{match.match_id}`\n"
             f"Choose the overall winner. **{votes_required} matching votes** confirm the result and apply MMR."
         ),
         color=COLOR_BLURPLE,
     )
-    embed.add_field(name=f"ORANGE  ·  {match.orange_vote_count()} votes", value=orange_voters_text, inline=True)
-    embed.add_field(name=f"BLUE  ·  {match.blue_vote_count()} votes", value=blue_voters_text, inline=True)
+    embed.add_field(name="ORANGE VOTERS", value=orange_voters_text, inline=True)
+    embed.add_field(name="BLUE VOTERS", value=blue_voters_text, inline=True)
     embed.add_field(name="SERIES TEAMS", value=(
         f"**Orange**  {format_team_list(match.team_orange, 'Orange') or '—'}\n"
         f"**Blue**  {format_team_list(match.team_blue, 'Blue') or '—'}"

@@ -24,16 +24,18 @@ def validate_guild_setup(
     config: Config,
     guild_store: GuildStore,
     *,
+    channel_id: int | None = None,
     member_intent: bool,
     voice_state_intent: bool,
 ) -> list[SetupCheck]:
     """Return actionable setup findings without modifying Discord or stored config."""
     checks: list[SetupCheck] = []
-    channel = guild.get_channel(config.bot_channel_id)
+    channel_id = channel_id or config.bot_channel_id
+    channel = guild.get_channel(channel_id)
     if not isinstance(channel, discord.TextChannel):
         checks.append(SetupCheck(
             "FAIL", "Allowed bot channel",
-            f"Channel {config.bot_channel_id} is missing or is not a text channel. Set BOT_CHANNEL_ID to the intended text-channel ID and restart the bot.",
+            f"Channel {channel_id} is missing or is not a text channel. Run setup in a server text channel.",
         ))
     else:
         checks.append(SetupCheck("PASS", "Allowed bot channel", f"Using {channel.mention} for bot commands and public messages."))

@@ -64,6 +64,24 @@ class ActiveMatchRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([player.user_id for player in queue.get_queue(10).list_players()], [1, 2])
         self.assertFalse(queue.restore_queued_players(11, [QueuedPlayer(1, "one", Rank.D)]))
 
+    def test_restore_only_explicitly_enabled_queues(self):
+        cog = object.__new__(ScrimCog)
+        cog.queue_manager = self.manager
+        cog.channels = ChannelQueueManager()
+        cog.store = Mock()
+        cog.guild_store = Mock()
+        cog.guild_store.is_scrim_channel.side_effect = lambda gid, cid: gid == 1 and cid in (10, 11)
+        cog.bot = Mock()
+        cog.bot.get_channel.side_effect = lambda cid: MagicMock(
+            spec=discord.TextChannel, guild=Mock(id=1), id=cid)
+        for cid in (10, 11, 12):
+            self.manager.save_queue_roster(cid, [QueuedPlayer(cid, str(cid), Rank.A)])
+        cog.restore_persisted_queues()
+        for cid in (10, 11):
+            self.assertEqual(cog.channels.user_queued_channel(cid), cid)
+        self.assertIsNone(cog.channels.user_queued_channel(12))
+        self.assertNotIn(12, self.manager.persisted_queue_rosters())
+
     async def test_restart_cancels_match_cleans_channels_and_releases_journal(self):
         self.manager.begin_active_match(1, "match-a", 10, [1, 2, 3, 4, 5, 6])
         self.manager.track_match_channel("match-a", 20)
@@ -80,7 +98,8 @@ class ActiveMatchRecoveryTests(unittest.IsolatedAsyncioTestCase):
         cog = object.__new__(ScrimCog)
         cog.bot = Mock()
         cog.bot.get_guild.return_value = guild
-        cog.config = Mock(bot_channel_id=10)
+        cog.guild_store = Mock()
+        cog.guild_store.is_scrim_channel.side_effect = lambda gid, cid: cid == 10
         cog.queue_manager = self.manager
         cog.match_history = Mock()
         cog.match_history.get_result.return_value = None
@@ -106,7 +125,8 @@ class ActiveMatchRecoveryTests(unittest.IsolatedAsyncioTestCase):
         cog = object.__new__(ScrimCog)
         cog.bot = Mock()
         cog.bot.get_guild.return_value = guild
-        cog.config = Mock(bot_channel_id=10)
+        cog.guild_store = Mock()
+        cog.guild_store.is_scrim_channel.side_effect = lambda gid, cid: cid == 10
         cog.queue_manager = self.manager
         cog.match_history = Mock()
         cog.match_history.get_result.return_value = None
