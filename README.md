@@ -16,9 +16,9 @@ Discord bot for organizing 6-man (3v3) scrims with a custom rank system (A–E, 
 
 Use `/rules` in Discord to post the full rules embed.
 
-## Multi-Channel Support
+## Queue and Channel Scope
 
-The queue manager supports per-channel queues and prevents a player from joining more than one queue. `BOT_CHANNEL_ID` is the queue and results channel. Match controls work only in the private room for their match. Staff can use `/forceend` and `/fixscrimaccess` there. The allowed queue roster is saved in the existing SQLite QueueManager store and restored after restart when valid. An interrupted live match is cancelled after restart; it is not resumed mid-series, tracked temporary channels are cleaned up, and no MMR is awarded for the interrupted match.
+The runtime channel policy accepts bot commands and public messages in the single configured `BOT_CHANNEL_ID`. The storage supports per-channel queue records, but multi-channel queue use is currently disabled by the runtime policy. `/setup scrimchannel` can enable only the configured bot channel; `/setup list` shows saved channels separately from the active queue channel. A player cannot join more than one queue. Match controls work in the private room for their match, and staff can use `/forceend` and `/fixscrimaccess` there. The allowed queue roster is saved in the existing SQLite QueueManager store and restored after restart when valid. An interrupted live match is cancelled after restart; it is not resumed mid-series, tracked temporary channels are cleaned up, and no MMR is awarded for the interrupted match.
 
 ## Queue Panel (Buttons)
 
@@ -69,7 +69,7 @@ Run `/setup queuepanel` in the configured bot channel to post a persistent **Joi
 | `/setup validate` | Check required bot permissions, role hierarchy, channel, and intents |
 | `/setup scrimcategory` | Category for temporary match channels |
 | `/setup rankrole` | Link a rank to a Discord role |
-| `/setup scrimchannel` | Enable queues in this channel (bot still only responds in `BOT_CHANNEL_ID`) |
+| `/setup scrimchannel` | Enable 6-mans in the configured `BOT_CHANNEL_ID` channel |
 | `/setup pingbutton` | Configure the ping role and cooldown |
 | `/setup list` | Show guild configuration |
 | `/setup ranks set` | Configure MMR rank-role tiers |
