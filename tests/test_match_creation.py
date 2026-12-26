@@ -24,7 +24,7 @@ class LobbyTests(unittest.IsolatedAsyncioTestCase):
         self.channel.name = "queue"
         self.guild = self.channel.guild = MagicMock(spec=discord.Guild)
         self.guild.get_channel.return_value = None
-        self.text = self.guild.create_text_channel.return_value
+        self.text = self.guild.create_text_channel.return_value = MagicMock(spec=discord.TextChannel)
         self.voice = self.guild.create_voice_channel.return_value
         self.text.send = AsyncMock()
         self.text.delete = AsyncMock()
@@ -153,4 +153,18 @@ class LobbyTests(unittest.IsolatedAsyncioTestCase):
         self.interaction.user.id = 1
         self.interaction.guild = self.guild
         await self.cog.handle_decline(self.interaction, match.match_id)
+        self.assertFalse(self.manager.all_active_matches())
+
+    async def test_second_team_channel_failure(self):
+        await self.join()
+        match, = self.manager.get_matches_for_channel(10)
+        match.team_orange, match.team_blue = self.players[:3], self.players[3:]
+        match.text_channel_id, match.lobby_voice_id = 15, 16
+        self.guild.get_channel.side_effect = {10: self.channel, 15: self.text, 16: self.voice}.get
+        orange = MagicMock(spec=discord.VoiceChannel)
+        self.guild.create_voice_channel.side_effect = [orange, self.error]
+        with self.assertLogs(level="ERROR"):
+            await self.cog._finalize_teams_and_create_channels(self.guild, match)
+        orange.delete.assert_awaited_once()
+        self.text.delete.assert_awaited_once()
         self.assertFalse(self.manager.all_active_matches())

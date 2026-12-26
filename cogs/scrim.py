@@ -414,10 +414,24 @@ class ScrimCog(commands.Cog):
         if isinstance(queue_ch, discord.TextChannel):
             category = resolve_category(guild, queue_ch, self.guild_store.get_scrim_category(guild.id))
 
-        voice_orange, voice_blue = await create_team_voice_channels(guild, match, category)
-        match.voice_orange_id = voice_orange.id
-        match.voice_blue_id = voice_blue.id
-        match.state = MatchState.VOTING
+        text_ch = guild.get_channel(match.text_channel_id)
+        if not isinstance(text_ch, discord.TextChannel):
+            await self._cancel_waiting(guild, match, "The match channel is missing.")
+            return
+        try:
+            async with AsyncExitStack() as rollback:
+                voice_orange, voice_blue = await create_team_voice_channels(guild, match, category, rollback)
+                match.voice_orange_id = voice_orange.id
+                match.voice_blue_id = voice_blue.id
+                await text_ch.send(embed=match_ready_embed(match))
+                view = WinnerVoteView(self, match.match_id)
+                await text_ch.send(embed=winner_vote_embed(match, self._votes_required(match)), view=view)
+                rollback.pop_all()
+        except discord.HTTPException:
+            logging.exception("Could not open team channels for %s", match.match_id)
+            match.voice_orange_id = match.voice_blue_id = None
+            await self._cancel_waiting(guild, match, "Discord could not complete team setup.")
+            return
 
         await move_team_to_voice(guild, {p.user_id for p in match.team_orange}, voice_orange)
         await move_team_to_voice(guild, {p.user_id for p in match.team_blue}, voice_blue)
@@ -428,15 +442,11 @@ class ScrimCog(commands.Cog):
                 try:
                     await lobby_vc.delete(reason="Teams formed")
                 except discord.HTTPException:
-                    pass
-            match.lobby_voice_id = None
+                    logging.exception("Lobby cleanup will retry at match end")
+                else:
+                    match.lobby_voice_id = None
 
-        text_ch = guild.get_channel(match.text_channel_id)
-        if isinstance(text_ch, discord.TextChannel):
-            await text_ch.send(embed=match_ready_embed(match))
-            view = WinnerVoteView(self, match.match_id)
-            await text_ch.send(embed=winner_vote_embed(match, self._votes_required(match)), view=view)
-
+        match.state = MatchState.VOTING
 
     async def _cancel_match(self, guild: discord.Guild, match: ActiveMatch) -> None:
         self._cancel_timeout(match.match_id)
@@ -506,24 +516,29 @@ class ScrimCog(commands.Cog):
         ))
 
         self._cancel_timeout(match.match_id)
-        result_embeds = build_match_results_embeds(guild, match, winner, self.store, pre_mmr)
-
-        # Update MMR-based Discord roles for all players
         role_notifications = []
-        for player in match.players:
-            note = await self.update_player_discord_roles(guild, player.user_id)
-            if note:
-                role_notifications.append(note)
-        for user_id in promoted_ids | demoted_ids:
-            member = guild.get_member(user_id)
-            if member:
-                prof = self.store.get(user_id)
-                await self._apply_rank_role(member, prof.rank)
-                await self.update_player_discord_roles(guild, user_id)
+        try:
+            result_embeds = build_match_results_embeds(guild, match, winner, self.store, pre_mmr)
 
-        await delete_scrim_channels(guild, match)
-        self.channels.clear_match(match.match_id)
-        match.state = MatchState.DONE
+            # Update MMR-based Discord roles for all players
+            for player in match.players:
+                note = await self.update_player_discord_roles(guild, player.user_id)
+                if note:
+                    role_notifications.append(note)
+            for user_id in promoted_ids | demoted_ids:
+                member = guild.get_member(user_id)
+                if member:
+                    prof = self.store.get(user_id)
+                    await self._apply_rank_role(member, prof.rank)
+                    await self.update_player_discord_roles(guild, user_id)
+
+        except discord.HTTPException:
+            logging.exception("Results recorded but role sync failed for %s", match.match_id)
+            role_notifications.append("Results saved. Staff should check player roles.")
+        finally:
+            await delete_scrim_channels(guild, match)
+            self.channels.clear_match(match.match_id)
+            match.state = MatchState.DONE
 
         lobby = guild.get_channel(match.lobby_channel_id)
         if isinstance(lobby, discord.TextChannel):

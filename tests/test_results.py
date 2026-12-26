@@ -50,3 +50,25 @@ class Results(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.cog._votes_required(self.m), 4)
         self.m.players = self.m.players[:2]
         self.assertEqual(self.cog._votes_required(self.m), 2)
+
+    async def test_role_failure_keeps_record_and_releases_players(self):
+        from unittest.mock import Mock, patch
+        del self.cog._finalize_match_winner
+        self.cog._timeout_tasks = {}
+        self.cog.queue_manager = None
+        self.cog.store = Mock()
+        self.cog.store.get.return_value.effective_mmr = 1200
+        self.cog.store.try_auto_promote.return_value = None
+        self.cog.store.try_auto_demote.return_value = None
+        self.cog.match_history = Mock()
+        self.cog.update_player_discord_roles = AsyncMock(
+            side_effect=discord.HTTPException(Mock(status=403, reason="Forbidden"), "roles"))
+        self.m.team_orange = self.m.players[:3]
+        self.m.team_blue = self.m.players[3:]
+        with patch("cogs.scrim.build_match_results_embeds", return_value=[]), self.assertLogs(level="ERROR"):
+            await self.cog._finalize_match_winner(self.i.guild, self.m, TeamSide.BLUE)
+        self.assertEqual(self.cog.store.record_game.call_count, 6)
+        self.cog.match_history.add_result.assert_called_once()
+        records = self.cog.match_history.add_result.call_args.args[0].players
+        self.assertEqual({row["user_id"] for row in records if row["won"]}, {3, 4, 5})
+        self.assertFalse(self.cog.channels.all_active_matches())
