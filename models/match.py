@@ -13,6 +13,8 @@ class MatchState(str, Enum):
     CHOOSING = "choosing"
     ACTIVE = "active"
     VOTING = "voting"
+    DISPUTED = "disputed"
+    FINALIZING = "finalizing"
     DONE = "done"
 
 
@@ -61,6 +63,7 @@ class ActiveMatch:
     blue_score: int = 0
 
     # Winner voting
+    disputed_by: int | None = None
     winner_votes: dict[int, TeamSide] = field(default_factory=dict)
 
     @staticmethod

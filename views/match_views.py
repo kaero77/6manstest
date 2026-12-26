@@ -219,6 +219,12 @@ class WinnerVoteView(discord.ui.View):
         super().__init__(timeout=None)
         self.cog = cog
         self.match_id = match_id
+        for button, action in zip(self.children, ("dispute", "orange", "blue"), strict=True):
+            button.custom_id = f"match:{match_id}:{action}"
+
+    @discord.ui.button(label="Dispute result", style=discord.ButtonStyle.secondary)
+    async def dispute(self, interaction, button):
+        await self.cog.handle_dispute(interaction, self.match_id)
 
     @discord.ui.button(label="🟧 Vote Orange", style=discord.ButtonStyle.success)
     async def orange_won(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:

@@ -403,11 +403,12 @@ class ScrimCog(commands.Cog):
         if isinstance(text_ch, discord.TextChannel):
             await text_ch.send(embed=match_ready_embed(match))
             view = WinnerVoteView(self, match.match_id)
-            await text_ch.send(embed=winner_vote_embed(match, GuildStore.WINNER_VOTES_REQUIRED), view=view)
-            self.bot.add_view(view)
+            await text_ch.send(embed=winner_vote_embed(match, self._votes_required(match)), view=view)
+
 
     async def _cancel_match(self, guild: discord.Guild, match: ActiveMatch) -> None:
         self._cancel_timeout(match.match_id)
+        match.state = MatchState.FINALIZING
         lobby_id = match.lobby_channel_id
         await delete_scrim_channels(guild, match)
         self.channels.clear_match(match.match_id)
@@ -422,6 +423,7 @@ class ScrimCog(commands.Cog):
         *,
         forced: bool = False,
     ) -> str:
+        match.state = MatchState.FINALIZING
         winners = match.team_orange if winner == TeamSide.ORANGE else match.team_blue
         losers = match.team_blue if winner == TeamSide.ORANGE else match.team_orange
         pre_mmr = {p.user_id: self.store.get(p.user_id).effective_mmr for p in match.players}
@@ -599,6 +601,27 @@ class ScrimCog(commands.Cog):
             return
         await self.finish_selection(interaction, match, draft_embed(match))
 
+    @staticmethod
+    def _votes_required(match):
+        return max(len(match.players) // 2 + 1, min(GuildStore.WINNER_VOTES_REQUIRED, len(match.players)))
+
+    async def handle_dispute(self, interaction, match_id):
+        match = self.channels.get_match(match_id)
+        if not match or match.state != MatchState.VOTING or interaction.user.id not in match.all_player_ids:
+            await interaction.response.send_message("Only participants can dispute an open vote.", ephemeral=True)
+            return
+        match.state = MatchState.DISPUTED
+        match.disputed_by = interaction.user.id
+        notice = (f"Match {match_id} disputed by <@{match.disputed_by}>. Voting paused. "
+                  "Post evidence here. Staff can resolve or cancel with /forceend in this channel.")
+        try:
+            await interaction.response.edit_message(content=notice, view=None)
+        except discord.HTTPException:
+            logging.exception("Could not close disputed vote %s", match_id)
+        lobby = interaction.guild.get_channel(match.lobby_channel_id)
+        if lobby:
+            await lobby.send(f"Staff review requested for match {match_id} in <#{match.text_channel_id}>.")
+
     async def handle_winner_vote(self, interaction: discord.Interaction, match_id: str, side: TeamSide) -> None:
         match = self.channels.get_match(match_id)
         if match is None or match.state != MatchState.VOTING:
@@ -608,7 +631,7 @@ class ScrimCog(commands.Cog):
             await interaction.response.send_message("Only players in this match can vote.", ephemeral=True)
             return
         match.winner_votes[interaction.user.id] = side
-        required = GuildStore.WINNER_VOTES_REQUIRED
+        required = self._votes_required(match)
         winner = None
         if match.orange_vote_count() >= required and match.orange_vote_count() > match.blue_vote_count():
             winner = TeamSide.ORANGE
@@ -623,9 +646,12 @@ class ScrimCog(commands.Cog):
 
         if interaction.guild is None or not isinstance(interaction.channel, discord.TextChannel):
             return
-        msg = await self._finalize_match_winner(interaction.guild, match, winner)
-        await interaction.response.edit_message(embed=embed, view=None)
-        await interaction.channel.send(msg)
+        match.state = MatchState.FINALIZING
+        try:
+            await interaction.response.edit_message(embed=embed, view=None)
+        except discord.HTTPException:
+            logging.exception("Could not close result vote %s", match_id)
+        await self._finalize_match_winner(interaction.guild, match, winner)
 
     @app_commands.command(name="commands", description="List bot commands available to you")
     async def commands_list(self, interaction: discord.Interaction) -> None:
@@ -921,6 +947,12 @@ class ScrimCog(commands.Cog):
             match = self.channels.find_match_in_channel(interaction.channel_id)
             if match is None:
                 await interaction.followup.send("No active scrim found here.", ephemeral=True)
+                return
+            if match.state in (MatchState.FINALIZING, MatchState.ACTIVE):
+                await interaction.followup.send("Match setup or completion is in progress.", ephemeral=True)
+                return
+            if action.value != "cancel" and match.state not in (MatchState.VOTING, MatchState.DISPUTED):
+                await interaction.followup.send("Teams have not been finalized.", ephemeral=True)
                 return
             if action.value == "cancel":
                 await self._cancel_match(interaction.guild, match)

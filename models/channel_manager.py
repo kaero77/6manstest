@@ -8,6 +8,8 @@ _ACTIVE_STATES = {
     MatchState.CHOOSING,
     MatchState.ACTIVE,
     MatchState.VOTING,
+    MatchState.DISPUTED,
+    MatchState.FINALIZING,
 }
 
 
