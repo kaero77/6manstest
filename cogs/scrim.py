@@ -16,10 +16,19 @@ from models.match import ActiveMatch, MatchState, TeamSide
 from models.match_history import MatchHistoryStore, MatchResult
 from models.player_store import PlayerStore
 from models.rank_roles_store import RankRolesStore
+from models.achievements import unlocked_achievements
 from models.mmr import calculate_mmr_delta, team_average_mmr
 from models.promotion import check_promotion_status, leaderboard_position
 from models.queue import QueuedPlayer
-from models.ranks import RANK_RULES_TEXT, Rank, mmr_to_rank, next_rank, prev_rank, rank_choices
+from models.ranks import (
+    RANK_RULES_TEXT,
+    Rank,
+    mmr_to_rank,
+    next_rank,
+    prev_rank,
+    rank_choices,
+)
+from models.seasons import current_season_key, season_values
 from services.embeds import (
     build_match_results_embeds,
     draft_embed,
@@ -411,7 +420,8 @@ class ScrimCog(commands.Cog):
     ) -> str:
         winners = match.team_orange if winner == TeamSide.ORANGE else match.team_blue
         losers = match.team_blue if winner == TeamSide.ORANGE else match.team_orange
-        pre_mmr = {p.user_id: self.store.get(p.user_id).effective_mmr for p in match.players}
+        pre_profiles = {p.user_id: self.store.snapshot(p.user_id) for p in match.players}
+        pre_mmr = {uid: snapshot["scrim_mmr"] for uid, snapshot in pre_profiles.items()}
 
         winner_ids = [p.user_id for p in winners]
         loser_ids = [p.user_id for p in losers]
@@ -428,7 +438,7 @@ class ScrimCog(commands.Cog):
         for player in winners:
             delta = calculate_mmr_delta(True, winner_avg, loser_avg)
             self.store.record_game(player.user_id, won=True, mmr_delta=delta)
-            player_records.append({"user_id": player.user_id, "pre_mmr": pre_mmr[player.user_id], "delta": delta, "won": True})
+            player_records.append({"user_id": player.user_id, "pre_mmr": pre_mmr[player.user_id], "delta": delta, "won": True, "pre_profile": pre_profiles[player.user_id]})
             promoted = self.store.try_auto_promote(player.user_id)
             if promoted:
                 promotions.append(f"<@{player.user_id}> \u2191 Rank {promoted.value}")
@@ -437,7 +447,7 @@ class ScrimCog(commands.Cog):
         for player in losers:
             delta = calculate_mmr_delta(False, loser_avg, winner_avg)
             self.store.record_game(player.user_id, won=False, mmr_delta=delta)
-            player_records.append({"user_id": player.user_id, "pre_mmr": pre_mmr[player.user_id], "delta": delta, "won": False})
+            player_records.append({"user_id": player.user_id, "pre_mmr": pre_mmr[player.user_id], "delta": delta, "won": False, "pre_profile": pre_profiles[player.user_id]})
             demoted = self.store.try_auto_demote(player.user_id)
             if demoted:
                 demotions.append(f"<@{player.user_id}> \u2193 Rank {demoted.value}")
@@ -446,6 +456,15 @@ class ScrimCog(commands.Cog):
             if promoted:
                 promotions.append(f"<@{player.user_id}> \u2191 Rank {promoted.value}")
                 promoted_ids.add(player.user_id)
+
+        trials: list[str] = []
+        for player in match.players:
+            profile = self.store.get(player.user_id)
+            position = leaderboard_position(self.store, profile)
+            if self.store.can_earn_trial(player.user_id, position):
+                target_rank = next_rank(profile.rank) if profile.rank else None
+                if target_rank:
+                    trials.append(f"<@{player.user_id}> is eligible to start a Rank {target_rank.value} promotion trial with `/granttrial`.")
 
         # Save to match history
         self.match_history.add_result(MatchResult(
@@ -486,6 +505,8 @@ class ScrimCog(commands.Cog):
                 notices.append("**Auto-promotions:**\n" + "\n".join(promotions))
             if demotions:
                 notices.append("**Auto-demotions:**\n" + "\n".join(demotions))
+            if trials:
+                notices.append("**Promotion trials:**\n" + "\n".join(trials))
             if role_notifications:
                 notices.append("\n".join(role_notifications))
             if notices:
@@ -622,8 +643,10 @@ class ScrimCog(commands.Cog):
         embed.add_field(
             name="Players",
             value=(
-                "`/rank` - your rank, MMR, record, winrate and streak\n"
-                "`/leaderboard` - paged leaderboard for your rank\n"
+                "`/rank` or `/profile` - rank, current/peak MMR, record and progression\n"
+                "`/leaderboard` - rank leaderboard; includes seasonal MMR and win-rate sorts\n"
+                "`/compare`, `/matchhistory`, `/achievements` - player profile tools\n"
+                "`/vote @player` - vote on an active promotion trial\n"
                 "`/join` / `/leave` - queue controls\n"
                 "`/queue` - repost the queue panel\n"
                 "`/rules` - rank and promotion rules\n"
@@ -635,7 +658,8 @@ class ScrimCog(commands.Cog):
             embed.add_field(
                 name="Admin",
                 value=(
-                    "`/rankcheck`, `/setrank`, `/removerank`, `/resetrankcheck`\n"
+                    "`/rankcheck`, `/setrank`, `/assignrlcs`, `/removerank`, `/resetrankcheck`\n"
+                    "`/granttrial @player` - start a qualified promotion trial\n"
                     "`/clearqueue`, `/forcestart`, `/forceend`, `/fixscrimaccess`\n"
                     "`/setup queuepanel`, `/setup pingbutton`, `/setup rankrole`, `/setup removerankrole`, `/setup list`"
                 ),
@@ -673,6 +697,98 @@ class ScrimCog(commands.Cog):
         pos = leaderboard_position(self.store, profile)
         status = check_promotion_status(self.store, profile)
         await interaction.response.send_message(embed=rank_card_embed(target, profile, pos, status), ephemeral=True)
+
+    @app_commands.command(name="profile", description="Show a player's competitive profile")
+    async def profile(self, interaction: discord.Interaction, player: discord.Member | None = None) -> None:
+        target = player or interaction.user
+        profile = self.store.get(target.id)
+        if profile.rank is None:
+            await interaction.response.send_message("No rank assigned yet.", ephemeral=True)
+            return
+        position = leaderboard_position(self.store, profile)
+        status = check_promotion_status(self.store, profile)
+        await interaction.response.send_message(embed=rank_card_embed(target, profile, position, status), ephemeral=True)
+
+    @app_commands.command(name="compare", description="Compare your competitive stats with another player")
+    async def compare(self, interaction: discord.Interaction, player: discord.Member) -> None:
+        left = self.store.get(interaction.user.id)
+        right = self.store.get(player.id)
+
+        def summary(profile) -> str:
+            rate = profile.career_wins / profile.career_games * 100 if profile.career_games else 0.0
+            games, wins, losses, delta = season_values(profile)
+            rank = profile.rank.value if profile.rank else "Unranked"
+            return (
+                f"**Rank:** {rank}\n**MMR:** {profile.effective_mmr} (peak {profile.peak_mmr})\n"
+                f"**Career:** {profile.career_wins}-{profile.career_losses} ({rate:.1f}%) / {profile.career_games} games\n"
+                f"**This season:** {wins}-{losses}, {delta:+d} MMR / {games} games\n"
+                f"**Current rank record:** {profile.wins}-{profile.losses}"
+            )
+
+        embed = discord.Embed(title="Player Comparison", color=discord.Color.blurple())
+        embed.add_field(name=interaction.user.display_name, value=summary(left), inline=True)
+        embed.add_field(name=player.display_name, value=summary(right), inline=True)
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @app_commands.command(name="matchhistory", description="Show a player's recent match results")
+    async def matchhistory(self, interaction: discord.Interaction, player: discord.Member | None = None) -> None:
+        target = player or interaction.user
+        results = self.match_history.player_results(target.id, limit=5)
+        if not results:
+            await interaction.response.send_message(f"No recent match history found for {target.mention}.", ephemeral=True)
+            return
+        lines = []
+        for result in results:
+            entry = next(p for p in result.get("players", []) if int(p.get("user_id", -1)) == target.id)
+            outcome = "W" if entry.get("won") else "L"
+            delta = int(entry.get("delta", 0)) * (1 if entry.get("won") else -1)
+            lines.append(
+                f"`{result.get('match_id', '?')}` · {outcome} · {delta:+d} MMR · "
+                f"{result.get('winner_side', '?').title()} won ({result.get('orange_score', 0)}–{result.get('blue_score', 0)})"
+            )
+        embed = discord.Embed(title=f"Recent Matches — {target.display_name}", description="\n".join(lines), color=discord.Color.blurple())
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @app_commands.command(name="achievements", description="Show a player's unlocked achievements")
+    async def achievements(self, interaction: discord.Interaction, player: discord.Member | None = None) -> None:
+        target = player or interaction.user
+        earned = unlocked_achievements(self.store.get(target.id))
+        description = "\n".join(f"🏅 **{item.name}** — {item.description}" for item in earned) or "No achievements unlocked yet. Play matches to get started."
+        await interaction.response.send_message(
+            embed=discord.Embed(title=f"Achievements — {target.display_name}", description=description, color=discord.Color.gold()),
+            ephemeral=True,
+        )
+
+    @app_commands.command(name="granttrial", description="Start an eligible player's next-rank promotion trial (admin)")
+    @app_commands.default_permissions(administrator=True)
+    async def granttrial(self, interaction: discord.Interaction, player: discord.Member) -> None:
+        if not is_owner_or_admin(interaction):
+            await interaction.response.send_message("Only admins can grant promotion trials.", ephemeral=True)
+            return
+        profile = self.store.get(player.id)
+        position = leaderboard_position(self.store, profile)
+        if not self.store.can_earn_trial(player.id, position):
+            await interaction.response.send_message("That player does not meet the promotion trial requirements.", ephemeral=True)
+            return
+        target_rank = self.store.grant_trial(player.id)
+        if target_rank is None:
+            await interaction.response.send_message("That player cannot advance to another rank.", ephemeral=True)
+            return
+        await interaction.response.send_message(
+            f"{player.mention} started a promotion trial for Rank {target_rank.value}. "
+            f"Three players in Rank {profile.rank.value} must vote with `/vote`."
+        )
+
+    @app_commands.command(name="vote", description="Vote to promote a player on trial")
+    async def vote(self, interaction: discord.Interaction, player: discord.Member) -> None:
+        accepted, message = self.store.cast_trial_vote(player.id, interaction.user.id)
+        if accepted and message == "Promotion trial passed.":
+            profile = self.store.get(player.id)
+            await self._apply_rank_role(player, profile.rank)
+            if interaction.guild:
+                await self.update_player_discord_roles(interaction.guild, player.id)
+            message = f"Promotion trial passed. {player.mention} is now Rank {profile.rank.value}."
+        await interaction.response.send_message(message, ephemeral=True)
 
 
 
@@ -730,10 +846,6 @@ class ScrimCog(commands.Cog):
             f"\U0001f4c9 <@{player.id}> demoted to **Rank {prv.value}** at **{self.store.get(player.id).effective_mmr} MMR**."
         )
 
-        await interaction.response.send_message(
-            f"<@{target.id}> auto-demoted to **Rank {new_rank.value}** at **{self.store.get(target.id).effective_mmr} MMR**."
-        )
-
     @app_commands.command(name="setmmr", description="[ADMIN] Set a player's MMR directly")
     @app_commands.describe(player="Player to update", mmr="New MMR value")
     @app_commands.default_permissions(administrator=True)
@@ -746,15 +858,12 @@ class ScrimCog(commands.Cog):
             # register them first with a default rank
             self.store.set_rank(player.id, mmr_to_rank(mmr))
             profile = self.store.get(player.id)
-        profile.scrim_mmr = mmr
+        self.store.set_mmr(player.id, mmr)
+        profile = self.store.get(player.id)
         old_rank = profile.rank
-        new_rank = mmr_to_rank(mmr)
+        new_rank = old_rank if old_rank in {Rank.S, Rank.X} else mmr_to_rank(mmr)
         if new_rank != old_rank:
-            profile.rank = new_rank
-            profile.games_played = 0
-            profile.wins = 0
-            profile.losses = 0
-            profile.current_streak = 0
+            profile = self.store.set_rank(player.id, new_rank)
         self.store._save()
 
         if isinstance(player, discord.Member):
@@ -782,16 +891,12 @@ class ScrimCog(commands.Cog):
         if profile.rank is None:
             await interaction.response.send_message("This player has no rank yet.", ephemeral=True)
             return
-        new_mmr = profile.effective_mmr + amount
-        profile.scrim_mmr = max(0, new_mmr)
+        self.store.adjust_mmr(player.id, amount)
+        profile = self.store.get(player.id)
         old_rank = profile.rank
-        new_rank = mmr_to_rank(profile.effective_mmr)
+        new_rank = old_rank if old_rank in {Rank.S, Rank.X} else mmr_to_rank(profile.effective_mmr)
         if new_rank != old_rank:
-            profile.rank = new_rank
-            profile.games_played = 0
-            profile.wins = 0
-            profile.losses = 0
-            profile.current_streak = 0
+            profile = self.store.set_rank(player.id, new_rank)
         self.store._save()
 
         if isinstance(player, discord.Member):
@@ -819,6 +924,12 @@ class ScrimCog(commands.Cog):
             if result is None:
                 await interaction.followup.send(f"No match found with ID `{match_id}`.", ephemeral=True)
                 return
+            if self.match_history.has_later_player_results(match_id):
+                await interaction.followup.send(
+                    "Revert later matches involving these players first, then retry this match.",
+                    ephemeral=True,
+                )
+                return
 
             guild = interaction.guild
             if guild is None:
@@ -827,19 +938,30 @@ class ScrimCog(commands.Cog):
             for p in result["players"]:
                 uid = p["user_id"]
                 profile = self.store.get(uid)
-                if profile.rank is None:
-                    continue
-                profile.scrim_mmr = max(0, profile.effective_mmr - p["delta"])
-                profile.games_played = max(0, profile.games_played - 1)
-                if p["won"]:
-                    profile.wins = max(0, profile.wins - 1)
+                snapshot = p.get("pre_profile")
+                if snapshot:
+                    self.store.restore_snapshot(uid, snapshot)
+                    profile = self.store.get(uid)
                 else:
-                    profile.losses = max(0, profile.losses - 1)
-
-                from models.ranks import mmr_to_rank
-                new_rank = mmr_to_rank(profile.effective_mmr)
-                if new_rank != profile.rank:
-                    profile.rank = new_rank
+                    # Legacy match-history entries did not store a complete snapshot.
+                    inverse_delta = -p["delta"] if p["won"] else p["delta"]
+                    self.store.set_mmr(uid, profile.effective_mmr + inverse_delta)
+                    profile.games_played = max(0, profile.games_played - 1)
+                    profile.career_games = max(0, profile.career_games - 1)
+                    if profile.season_key == current_season_key():
+                        profile.season_games = max(0, profile.season_games - 1)
+                    if p["won"]:
+                        profile.wins = max(0, profile.wins - 1)
+                        profile.career_wins = max(0, profile.career_wins - 1)
+                        if profile.season_key == current_season_key():
+                            profile.season_wins = max(0, profile.season_wins - 1)
+                    else:
+                        profile.losses = max(0, profile.losses - 1)
+                        profile.career_losses = max(0, profile.career_losses - 1)
+                        if profile.season_key == current_season_key():
+                            profile.season_losses = max(0, profile.season_losses - 1)
+                    if profile.rank not in {Rank.S, Rank.X}:
+                        profile.rank = mmr_to_rank(profile.effective_mmr) if profile.rank else None
 
                 member = guild.get_member(uid)
                 if member:
@@ -960,6 +1082,26 @@ class ScrimCog(commands.Cog):
         self.store.set_rank(player.id, rank_enum)
         await self._apply_rank_role(player, rank_enum)
         await interaction.response.send_message(f"Set <@{player.id}> to Rank {rank_enum.value}.")
+
+    @app_commands.command(name="assignrlcs", description="Assign an S or X competitive classification (admin)")
+    @app_commands.choices(rank=[
+        app_commands.Choice(name="S — consistent Top 8 or one Top 4", value="S"),
+        app_commands.Choice(name="X — consistent Top 12 or one Top 8", value="X"),
+    ])
+    @app_commands.default_permissions(manage_guild=True)
+    async def assign_rlcs(self, interaction: discord.Interaction, player: discord.Member, rank: app_commands.Choice[str]) -> None:
+        if not is_owner_or_admin(interaction):
+            await interaction.response.send_message("Only admins can assign S/X classifications.", ephemeral=True)
+            return
+        rank_enum = Rank(rank.value)
+        profile = self.store.set_rank(player.id, rank_enum)
+        await self._apply_rank_role(player, rank_enum)
+        if interaction.guild:
+            await self.update_player_discord_roles(interaction.guild, player.id)
+        rule = "consistent Top 8 or one Top 4" if rank_enum == Rank.S else "consistent Top 12 or one Top 8"
+        await interaction.response.send_message(
+            f"Assigned {player.mention} the **Rank {rank_enum.value}** classification ({rule}); current MMR is {profile.effective_mmr}."
+        )
 
     @app_commands.command(name="removerank", description="Remove a player's rank (admin)")
     @app_commands.default_permissions(manage_guild=True)

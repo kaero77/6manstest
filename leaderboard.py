@@ -12,6 +12,7 @@ from discord.ext import commands
 
 from models.player_store import PlayerProfile
 from models.ranks import Rank
+from models.seasons import season_values
 from services.embeds import FOOTER_TEXT
 
 STATE_PATH = Path("data/leaderboard_state.json")
@@ -43,6 +44,13 @@ def _sort_key(stat: str):
             return (-wr, -p.effective_mmr, p.user_id)
         if stat == "streak":
             return (-p.current_streak, -p.effective_mmr, p.user_id)
+        if stat == "season_mmr":
+            _, wins, _, delta = season_values(p)
+            return (-delta, -wins, p.user_id)
+        if stat == "season_winrate":
+            games, wins, _, delta = season_values(p)
+            rate = wins / games * 100 if games else 0.0
+            return (-rate, -delta, p.user_id)
         return (-p.effective_mmr, -p.wins, p.user_id)
     return key
 
@@ -51,6 +59,7 @@ def _build_leaderboard_text(
     profiles: list[PlayerProfile],
     state: dict,
     member_map: dict[int, str],
+    stat: str = "mmr",
 ) -> str:
     """Build a fancy monospace leaderboard string."""
     lines = []
@@ -84,8 +93,10 @@ def _build_leaderboard_text(
         elif p.current_streak < 0:
             streak_str = f"\U0001f480{abs(p.current_streak)}"
 
+        season_games, season_wins, season_losses, season_delta = season_values(p)
+        seasonal = f" `{season_wins}-{season_losses} {season_delta:+d}`" if stat in {"season_mmr", "season_winrate"} else ""
         lines.append(
-            f"{medal} `{rank_str:<3}` {arrow} `{name:<18}` `{mmr} MMR` `{record:<5}` {streak_str}"
+            f"{medal} `{rank_str:<3}` {arrow} `{name:<18}` `{mmr} MMR` `{record:<5}`{seasonal} {streak_str}"
         )
 
     _save_state(state)
@@ -111,7 +122,7 @@ class LeaderboardView(discord.ui.View):
         self.page = page
 
         total_pages = max(1, (len(all_profiles) + PER_PAGE - 1) // PER_PAGE)
-        stat_opts = {"mmr": "MMR", "wins": "Wins", "winrate": "Win Rate %", "streak": "Streak"}
+        stat_opts = {"mmr": "MMR", "wins": "Wins", "winrate": "Win Rate %", "streak": "Streak", "season_mmr": "Season MMR", "season_winrate": "Season Win Rate"}
 
         self.stat_select = discord.ui.Select(
             placeholder=f"Sort by: {stat_opts.get(stat, 'MMR')}",
@@ -151,7 +162,7 @@ class LeaderboardView(discord.ui.View):
             return
 
         page_profiles, page, total_pages = self._sorted_slice()
-        stat_opts = {"mmr": "MMR", "wins": "Wins", "winrate": "Win Rate %", "streak": "Streak"}
+        stat_opts = {"mmr": "MMR", "wins": "Wins", "winrate": "Win Rate %", "streak": "Streak", "season_mmr": "Season MMR", "season_winrate": "Season Win Rate"}
 
         self.stat_select.placeholder = f"Sort by: {stat_opts.get(self.stat, 'MMR')}"
         for o in self.stat_select.options:
@@ -168,7 +179,7 @@ class LeaderboardView(discord.ui.View):
             for p in page_profiles
         }
         state = _load_state()
-        text = _build_leaderboard_text(page_profiles, state, member_map)
+        text = _build_leaderboard_text(page_profiles, state, member_map, self.stat)
 
         embed = discord.Embed(
             title=f"\U0001f3c6 Rank {self.rank_value} Leaderboard",
@@ -188,7 +199,7 @@ class LeaderboardCog(commands.Cog):
     @app_commands.command(name="leaderboard", description="Open the interactive leaderboard")
     @app_commands.describe(rank="Filter by rank (optional)")
     @app_commands.choices(rank=[
-        app_commands.Choice(name=r.value, value=r.value) for r in [Rank.E, Rank.D, Rank.C, Rank.B, Rank.A]
+        app_commands.Choice(name=r.value, value=r.value) for r in [Rank.E, Rank.D, Rank.C, Rank.B, Rank.A, Rank.S, Rank.X]
     ])
     async def leaderboard(
         self, interaction: discord.Interaction,

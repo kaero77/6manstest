@@ -6,11 +6,11 @@ Discord bot for organizing 6-man (3v3) scrims with a custom rank system (A–E, 
 
 | Rank | MMR Range |
 |------|-----------|
-| **A** | 1700–1800+ |
-| **B** | 1500–1699 |
-| **C** | 1300–1499 |
-| **D** | 1100–1299 |
-| **E** | Below 1099 |
+| **A** | 1800+ |
+| **B** | 1600–1799 |
+| **C** | 1400–1599 |
+| **D** | 1200–1399 |
+| **E** | Below 1200 |
 | **S** | RLCS — Consistent Top 8 or 1 Top 4 |
 | **X** | RLCS — Consistent Top 12 or 1 Top 8 |
 
@@ -33,7 +33,7 @@ Run `/setup queuepanel` in a scrim channel to post a persistent **Join Queue** /
    - `scrim-XXXXXX-orange` (voice)
    - `scrim-XXXXXX-blue` (voice)
 4. After the match, players vote **Orange Won** / **Blue Won** in the scrim chat
-5. **4 votes** on one team confirms the result → winners **+10 MMR**, losers **-10 MMR**
+5. **4 votes** on one team confirms the result → MMR changes by **7–13** based on team strength
 6. Temporary channels are deleted automatically
 
 ## Commands
@@ -44,8 +44,12 @@ Run `/setup queuepanel` in a scrim channel to post a persistent **Join Queue** /
 | `/commands` | List all bot commands |
 | `/rules` | Show rank rules |
 | `/rank` | Your rank, scrim MMR, promotion status |
+| `/profile [player]` | Current and peak MMR, career and seasonal stats |
 | `/leaderboard` | Leaderboard for your rank tier |
-| `/vote @player` | Vote to promote someone on trial |
+| `/compare @player` | Compare your profile with another player |
+| `/matchhistory [player]` | Show the player's five latest recorded matches |
+| `/achievements [player]` | Show unlocked profile achievements |
+| `/vote @player` | Vote on a promotion trial (three same-rank votes pass) |
 | `/join` / `/leave` / `/queue` | Queue commands (buttons preferred) |
 
 ### Owner / Admin
@@ -57,7 +61,7 @@ Run `/setup queuepanel` in a scrim channel to post a persistent **Join Queue** /
 | `/forceend` | Cancel scrim or force Orange/Blue win |
 | `/fixscrimaccess` | Fix players who can't see scrim channels |
 | `/setrank @player` | Set rank manually |
-| `/assignrlcs @player` | Assign S or X rank |
+| `/assignrlcs @player <S/X>` | Assign S or X competitive classification |
 | `/resetrankcheck @player` | Allow re-rank-check |
 | `/granttrial @player` | Grant trial for next rank |
 | `/setup queuepanel` | Post join/leave button panel |
@@ -69,9 +73,13 @@ Run `/setup queuepanel` in a scrim channel to post a persistent **Join Queue** /
 ## Promotion Flow
 
 1. Play 6-mans — winner voting updates stats automatically
-2. Earn trial when: **7+ games + top 3** on your rank leaderboard, OR **+10 net games**
-3. Other players in your rank use `/vote @player` to confirm promotion
+2. Earn trial eligibility with **7+ games and a top-3 rank leaderboard position**, OR **+10 net games**
+3. An admin starts the trial with `/granttrial`; three other players in the same rank use `/vote @player` to approve it
 4. RLCS ranks (S/X) are assigned manually by admins via `/assignrlcs`
+
+Player profile data, including peak and career records, is stored in the existing player store. Rank-local record/streak resets remain on rank changes; career totals persist. Seasonal leaderboard stats use UTC calendar quarters. Match history remains in the existing match history store, which retains the latest 50 results.
+
+Achievements are derived from player records: first/10/50 wins, 100 career games, a five-win streak, 1800 peak MMR, and S/X classification.
 
 ## Setup
 

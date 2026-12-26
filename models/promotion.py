@@ -27,6 +27,9 @@ def check_promotion_status(store: PlayerStore, profile: PlayerProfile) -> Promot
     if profile.rank is None:
         return PromotionStatus(False, "No rank assigned.")
 
+    if profile.rank in {Rank.S, Rank.X}:
+        return PromotionStatus(False, f"Rank {profile.rank.value} is an RLCS classification assigned by staff and does not use A–E progression.")
+
     nxt = next_rank(profile.rank)
     if nxt is None:
         return PromotionStatus(False, "Already at the highest rank (A).")
@@ -36,6 +39,22 @@ def check_promotion_status(store: PlayerStore, profile: PlayerProfile) -> Promot
     if remaining <= 0:
         reason = f"Eligible for auto-promotion to **Rank {nxt.value}**! Use `/autopromo`."
         return PromotionStatus(True, reason)
+
+    if profile.trial_rank == nxt:
+        from models.ranks import PROMOTION_TRIAL_VOTES_REQUIRED
+
+        votes_left = max(0, PROMOTION_TRIAL_VOTES_REQUIRED - len(profile.trial_votes))
+        return PromotionStatus(
+            False,
+            f"Promotion trial to **Rank {nxt.value}** is active — **{len(profile.trial_votes)}/{PROMOTION_TRIAL_VOTES_REQUIRED}** votes recorded ({votes_left} needed).",
+        )
+
+    position = leaderboard_position(store, profile)
+    if store.can_earn_trial(profile.user_id, position):
+        return PromotionStatus(
+            False,
+            f"Eligible for a promotion trial to **Rank {nxt.value}**; an admin can start peer voting with `/granttrial`.",
+        )
 
     reason = f"Auto-promotion at **{threshold} MMR** ({remaining} to go) -> Rank {nxt.value}."
     return PromotionStatus(False, reason)
