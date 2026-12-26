@@ -1,4 +1,6 @@
+import logging
 import re
+from contextlib import AsyncExitStack
 
 import discord
 
@@ -98,10 +100,20 @@ def build_team_voice_overwrites(
     return overwrites
 
 
+async def _discard_lobby_channel(channel: discord.TextChannel | discord.VoiceChannel) -> None:
+    try:
+        await channel.delete(reason="Lobby setup did not finish")
+    except discord.NotFound:
+        pass
+    except discord.HTTPException:
+        logging.exception("Failed to remove incomplete lobby channel %s", channel.id)
+
+
 async def create_lobby_channels(
     guild: discord.Guild,
     match: ActiveMatch,
     category: discord.CategoryChannel | None,
+    rollback: AsyncExitStack,
 ) -> tuple[discord.TextChannel, discord.VoiceChannel]:
     overwrites = build_lobby_overwrites(guild, match.all_player_ids)
     prefix = match.channel_prefix
@@ -112,12 +124,14 @@ async def create_lobby_channels(
         overwrites=overwrites,
         reason="6-man scrim lobby",
     )
+    rollback.push_async_callback(_discard_lobby_channel, text)
     voice = await guild.create_voice_channel(
         f"{prefix}-lobby-{number}",
         category=category,
         overwrites=overwrites,
         reason="6-man scrim lobby voice",
     )
+    rollback.push_async_callback(_discard_lobby_channel, voice)
     return text, voice
 
 

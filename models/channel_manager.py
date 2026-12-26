@@ -47,7 +47,8 @@ class ChannelQueueManager:
         if queue.contains(player.user_id):
             return False, "You are already in this queue."
 
-        queue.join(player)
+        if not queue.join(player):
+            return False, "This queue is full."
         self._user_channel[player.user_id] = channel_id
         return True, ""
 
