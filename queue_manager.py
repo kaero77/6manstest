@@ -213,7 +213,9 @@ class QueueManager:
                 continue
             await self.refresh_panel(channel_id)
 
-    async def refresh_panel(self, channel_id: int, *, repost: bool = False) -> bool:
+    async def refresh_panel(
+        self, channel_id: int, *, repost: bool = False, after_message_id: int | None = None
+    ) -> bool:
         if channel_id != self.cog.config.bot_channel_id:
             logger.info("Skipped queue panel operation outside allowed channel %s", channel_id)
             return False
@@ -224,7 +226,7 @@ class QueueManager:
             if not self.cog.guild_store.is_scrim_channel(channel.guild.id, channel_id):
                 return False
             try:
-                return await self._update_panel(channel, repost)
+                return await self._update_panel(channel, repost, after_message_id)
             except (discord.HTTPException, sqlite3.Error):
                 logger.exception("Queue panel refresh failed in %s", channel_id)
                 return False
@@ -246,9 +248,19 @@ class QueueManager:
                     logger.exception("Could not clean up previous panels in %s", channel.id)
         return True
 
-    async def _update_panel(self, channel: discord.TextChannel, repost: bool) -> bool:
+    async def _update_panel(
+        self, channel: discord.TextChannel, repost: bool, after_message_id: int | None = None
+    ) -> bool:
         channel_id = channel.id
         row = self._get_panel(channel_id)
+        if after_message_id is not None:
+            # Check under the panel lock so our own send event and older events cannot repost it.
+            if not row or row[2] >= after_message_id:
+                return False
+            repost = True
+        elif row and channel.last_message_id and channel.last_message_id > row[2]:
+            # Also catch up after a restart or a missed gateway event.
+            repost = True
         queue = self.cog.channels.get_queue(channel_id)
         active = len(self.cog.channels.get_matches_for_channel(channel_id))
         embed = self._build_embed(channel_id, queue.max_size, queue.list_players(), active)

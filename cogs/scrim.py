@@ -479,12 +479,18 @@ class ScrimCog(commands.Cog):
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
-        if message.author.bot:
+        if (not self.queue_manager or not isinstance(message.channel, discord.TextChannel)
+                or message.guild is None or message.channel.id != self.config.bot_channel_id):
             return
-        if not isinstance(message.channel, discord.TextChannel) or message.guild is None:
+        # Ignore our own panels even if tracking the replacement failed.
+        if message.author.id == self.bot.user.id and any(
+            getattr(item, "custom_id", None) == f"scrim:queue:join:{message.channel.id}"
+            for row in message.components for item in getattr(row, "children", ())
+        ):
             return
-        if self.queue_manager and self.guild_store.is_scrim_channel(message.guild.id, message.channel.id):
-            await self.queue_manager.refresh_panel(message.channel.id, repost=True)
+        # Include bot announcements and results. Coalesce bursts before moving the panel.
+        await asyncio.sleep(1)
+        await self.queue_manager.refresh_panel(message.channel.id, after_message_id=message.id)
 
     @commands.Cog.listener()
     async def on_voice_state_update(
