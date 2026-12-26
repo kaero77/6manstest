@@ -21,7 +21,7 @@ def unlocked_achievements(profile: PlayerProfile) -> list[Achievement]:
         (wins >= 10, "Double Digits", "Win 10 recorded matches."),
         (wins >= 50, "Veteran Winner", "Win 50 recorded matches."),
         (games >= 100, "Centurion", "Play 100 recorded matches."),
-        (profile.current_streak >= 5, "On a Roll", "Reach a five match win streak."),
+        (profile.best_win_streak >= 5, "On a Roll", "Reach a five match win streak."),
         (profile.peak_mmr >= 1800, "Grand Champion", "Reach a peak of 1800 MMR."),
         (profile.rank == Rank.S, "RLCS S", "Receive the S competitive classification."),
         (profile.rank == Rank.X, "RLCS X", "Receive the X competitive classification."),
@@ -30,3 +30,4 @@ def unlocked_achievements(profile: PlayerProfile) -> list[Achievement]:
         if achieved:
             unlocked.append(Achievement(name, description))
     return unlocked
+

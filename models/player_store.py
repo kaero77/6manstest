@@ -20,6 +20,7 @@ class PlayerProfile:
     wins: int = 0
     losses: int = 0
     current_streak: int = 0
+    best_win_streak: int = 0
     peak_mmr: int = 0
     career_games: int = 0
     career_wins: int = 0
@@ -57,6 +58,7 @@ class PlayerProfile:
             "wins": self.wins,
             "losses": self.losses,
             "current_streak": self.current_streak,
+            "best_win_streak": self.best_win_streak,
             "peak_mmr": self.peak_mmr,
             "career_games": self.career_games,
             "career_wins": self.career_wins,
@@ -84,6 +86,7 @@ class PlayerProfile:
             wins=data.get("wins", 0),
             losses=data.get("losses", 0),
             current_streak=data.get("current_streak", 0),
+            best_win_streak=data.get("best_win_streak", max(0, data.get("current_streak", 0))),
             peak_mmr=data.get("peak_mmr", 0),
             career_games=data.get("career_games", data.get("games_played", 0)),
             career_wins=data.get("career_wins", data.get("wins", 0)),
@@ -225,6 +228,7 @@ class PlayerStore:
             profile.season_losses += 1
             profile.current_streak = profile.current_streak - 1 if profile.current_streak < 0 else -1
             profile.scrim_mmr = max(0, before_mmr - delta)
+        profile.best_win_streak = max(profile.best_win_streak, profile.current_streak)
         actual_delta = profile.effective_mmr - before_mmr
         profile.peak_mmr = max(profile.peak_mmr, profile.effective_mmr)
         profile.season_mmr_delta += actual_delta
@@ -294,8 +298,11 @@ class PlayerStore:
         nxt = next_rank(profile.rank)
         if nxt is None or not self.is_auto_promo_eligible(user_id):
             return None
+        before_mmr = profile.effective_mmr
+        self._ensure_season(profile)
         profile.rank = nxt
         profile.scrim_mmr = RANK_MMR[nxt]
+        profile.season_mmr_delta += profile.scrim_mmr - before_mmr
         profile.peak_mmr = max(profile.peak_mmr, profile.scrim_mmr)
         profile.games_played = 0
         profile.wins = 0
@@ -346,8 +353,11 @@ class PlayerStore:
 
     def promote(self, user_id: int, new_rank: Rank) -> PlayerProfile:
         profile = self.get(user_id)
+        before_mmr = profile.effective_mmr
+        self._ensure_season(profile)
         profile.rank = new_rank
         profile.scrim_mmr = RANK_MMR.get(new_rank, profile.effective_mmr)
+        profile.season_mmr_delta += profile.scrim_mmr - before_mmr
         profile.peak_mmr = max(profile.peak_mmr, profile.scrim_mmr)
         profile.games_played = 0
         profile.wins = 0
@@ -373,6 +383,7 @@ class PlayerStore:
             "wins": profile.wins,
             "losses": profile.losses,
             "current_streak": profile.current_streak,
+            "best_win_streak": profile.best_win_streak,
             "peak_mmr": profile.peak_mmr,
             "career_games": profile.career_games,
             "career_wins": profile.career_wins,
@@ -394,6 +405,7 @@ class PlayerStore:
         profile.wins = int(snapshot.get("wins", profile.wins))
         profile.losses = int(snapshot.get("losses", profile.losses))
         profile.current_streak = int(snapshot.get("current_streak", profile.current_streak))
+        profile.best_win_streak = int(snapshot.get("best_win_streak", profile.best_win_streak))
         profile.peak_mmr = int(snapshot.get("peak_mmr", profile.peak_mmr))
         profile.career_games = int(snapshot.get("career_games", profile.career_games))
         profile.career_wins = int(snapshot.get("career_wins", profile.career_wins))
@@ -407,3 +419,4 @@ class PlayerStore:
         profile.trial_votes = {int(uid) for uid in snapshot.get("trial_votes", [])}
         self._save()
         return profile
+
