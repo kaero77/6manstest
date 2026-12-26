@@ -1,3 +1,4 @@
+from ping_panel import QueuePingView
 from views.match_views import (
     DraftPickView,
     LobbyReadyView,
@@ -5,7 +6,6 @@ from views.match_views import (
     WinnerVoteView,
     register_persistent_views,
 )
-from ping_panel import QueuePingView
 from views.queue_panel import QueuePanelView, build_queue_embed
 
 __all__ = [

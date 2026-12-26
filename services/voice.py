@@ -24,8 +24,6 @@ async def move_team_to_voice(
         if not member or not member.voice or not member.voice.channel:
             continue
         current_id = member.voice.channel.id
-        if current_id == channel.id:
-            moved += 1
-        elif current_id == lobby_id and await move_member_to_voice(member, channel):
+        if current_id == channel.id or current_id == lobby_id and await move_member_to_voice(member, channel):
             moved += 1
     return moved

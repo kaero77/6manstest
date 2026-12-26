@@ -24,6 +24,8 @@ from views.queue_panel import QueuePanelView
 if TYPE_CHECKING:
     from cogs.scrim import ScrimCog
 
+logger = logging.getLogger(__name__)
+
 DB_PATH = Path("data/queue_manager.db")
 
 
@@ -213,7 +215,7 @@ class QueueManager:
 
     async def refresh_panel(self, channel_id: int, *, repost: bool = False) -> bool:
         if channel_id != self.cog.config.bot_channel_id:
-            logging.info("Skipped queue panel operation outside allowed channel %s", channel_id)
+            logger.info("Skipped queue panel operation outside allowed channel %s", channel_id)
             return False
         channel = self.cog.bot.get_channel(channel_id)
         if not isinstance(channel, discord.TextChannel) or channel.guild is None:
@@ -224,7 +226,7 @@ class QueueManager:
             try:
                 return await self._update_panel(channel, repost)
             except (discord.HTTPException, sqlite3.Error):
-                logging.exception("Queue panel refresh failed in %s", channel_id)
+                logger.exception("Queue panel refresh failed in %s", channel_id)
                 return False
 
     async def create_panel(self, channel: discord.TextChannel) -> bool:
@@ -241,7 +243,7 @@ class QueueManager:
                         if message.embeds and "6-Man Queue" in (message.embeds[0].title or ""):
                             await message.delete()
                 except discord.HTTPException:
-                    logging.exception("Could not clean up previous panels in %s", channel.id)
+                    logger.exception("Could not clean up previous panels in %s", channel.id)
         return True
 
     async def _update_panel(self, channel: discord.TextChannel, repost: bool) -> bool:
@@ -275,7 +277,7 @@ class QueueManager:
             self._save_panel(channel.guild.id, channel_id, msg.id)
         except sqlite3.Error:
             self._conn.rollback()
-            logging.exception("Failed to save queue panel in %s", channel_id)
+            logger.exception("Failed to save queue panel in %s", channel_id)
             await msg.delete()
             return False
         if old:
@@ -284,7 +286,7 @@ class QueueManager:
             except discord.NotFound:
                 pass
             except discord.HTTPException:
-                logging.exception("Could not remove old queue panel %s", old.id)
+                logger.exception("Could not remove old queue panel %s", old.id)
         return True
 
     def _build_embed(self, channel_id: int, queue_size: int, players: list, active_matches: int = 0) -> discord.Embed:

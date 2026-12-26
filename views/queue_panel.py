@@ -2,8 +2,8 @@ from typing import TYPE_CHECKING
 
 import discord
 
-from services.embeds import FOOTER_TEXT
 from services.channel_policy import ChannelRestrictedViewMixin
+from services.embeds import FOOTER_TEXT
 
 if TYPE_CHECKING:
     from cogs.scrim import ScrimCog
