@@ -14,6 +14,7 @@ from models.player_store import PlayerStore
 from models.rank_roles_store import RankRolesStore
 from ping_panel import PingPanelCog, QueuePingView
 from queue_manager import QueueManager
+from services.process_lock import ProcessLock
 from system_control import SystemControlCog
 from views import register_persistent_views
 
@@ -120,9 +121,14 @@ class ScrimBot(commands.Bot):
 
 
 async def main() -> None:
-    bot = ScrimBot()
-    async with bot:
-        await bot.start(bot.config.token)
+    lock = ProcessLock(Path("data/bot.lock"))
+    lock.acquire()
+    try:
+        bot = ScrimBot()
+        async with bot:
+            await bot.start(bot.config.token)
+    finally:
+        lock.release()
 
 
 if __name__ == "__main__":

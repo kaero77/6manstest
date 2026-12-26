@@ -1,6 +1,4 @@
-"""
-SSA 6 Mans — Text-based fancy leaderboard with interactive controls.
-"""
+"""Interactive leaderboard command and compact avatar-backed standings UI."""
 
 import asyncio
 import io
@@ -86,17 +84,13 @@ def _metric_value(profile: PlayerProfile, stat: str) -> str:
 
 def _leaderboard_embed(rank_value: str, profiles: list[PlayerProfile], page: int, total_pages: int, stat: str) -> discord.Embed:
     metric = STAT_LABELS.get(stat, "MMR")
-    standings = "\n".join(
-        f"**#{(page - 1) * PER_PAGE + index}** <@{profile.user_id}> · `{_metric_value(profile, stat)}`"
-        for index, profile in enumerate(profiles, start=1)
-    )
     embed = discord.Embed(
-        title=f"🏆 Rank {rank_value} Leaderboard",
-        description=f"Sorted by **{metric}** · {len(profiles)} players on this page\n\n{standings}\n\nUse the menus below to change the stat or page.",
+        title=f"🏆 Rank {rank_value} · Leaderboard",
+        description=f"**Sorted by {metric}**  ·  Page {page} of {total_pages}\n{len(profiles)} players shown",
         color=0x5865F2,
     )
     embed.set_image(url="attachment://leaderboard.png")
-    embed.set_footer(text=f"{FOOTER_TEXT}  ·  Page {page}/{total_pages}  ·  Avatar images may be omitted if unavailable")
+    embed.set_footer(text=f"{FOOTER_TEXT}  ·  Use the menus to change sort or page")
     return embed
 
 
