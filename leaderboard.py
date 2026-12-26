@@ -54,14 +54,14 @@ async def _leaderboard_file(
         rows.append({
             "user_id": profile.user_id,
             "position": (page - 1) * PER_PAGE + len(rows) + 1,
-            "display_value": f"{_win_rate(profile):.1f}%" if stat == "winrate" else str(profile.effective_mmr),
+            "display_value": _metric_value(profile, stat),
             "username": member.display_name if member else f"Player {profile.user_id}",
             "rank_label": profile.rank.value if profile.rank else "?",
             "avatar": avatar,
             "mmr": profile.effective_mmr,
             "wins": profile.wins,
             "losses": profile.losses,
-            "streak": profile.current_streak,
+            "streak": 0 if stat == "streak" else profile.current_streak,
             "rank_change": None,
         })
     image_data = await asyncio.to_thread(render_leaderboard, rows)
@@ -69,21 +69,22 @@ async def _leaderboard_file(
 
 
 def _win_rate(profile: PlayerProfile) -> float:
-    return profile.wins / profile.games_played * 100 if profile.games_played else 0.0
+    games = profile.wins + profile.losses
+    return 100 * profile.wins / games if games else 0.0
 
 
 def _metric_value(profile: PlayerProfile, stat: str) -> str:
     if stat == "wins":
-        return f"{profile.wins} wins"
+        return str(profile.wins)
     if stat == "winrate":
-        rate = _win_rate(profile)
-        return f"{rate:.1f}% win rate"
+        return f"{_win_rate(profile):.1f}".removesuffix(".0") + "%"
     if stat == "streak":
-        return f"{profile.current_streak:+d} streak"
+        streak = profile.current_streak
+        return f"W{streak}" if streak > 0 else f"L{-streak}" if streak < 0 else "0"
     if stat == "season_mmr":
         games, wins, _, delta = season_values(profile)
         return f"{delta:+d} season MMR"
-    return f"{profile.effective_mmr} MMR"
+    return str(profile.effective_mmr)
 
 
 def _leaderboard_embed(rank_value: str, profiles: list[PlayerProfile], page: int, total_pages: int, stat: str) -> discord.Embed:

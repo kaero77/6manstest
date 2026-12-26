@@ -17,7 +17,7 @@ class LeaderboardUiTests(unittest.IsolatedAsyncioTestCase):
             image = await _leaderboard_file(guild, players, "winrate", 2)
             image.close()
         rows = draw.call_args.args[0]
-        self.assertEqual([row["display_value"] for row in rows], ["60.0%", "0.0%"])
+        self.assertEqual([row["display_value"] for row in rows], ["60%", "0%"])
         self.assertEqual([row["position"] for row in rows], [11, 12])
 
     def setUp(self):
@@ -36,11 +36,21 @@ class LeaderboardUiTests(unittest.IsolatedAsyncioTestCase):
         )
 
     def test_metric_values_show_the_value_that_selected_the_sort(self):
-        self.assertEqual(_metric_value(self.profile, "mmr"), "1234 MMR")
-        self.assertEqual(_metric_value(self.profile, "wins"), "6 wins")
-        self.assertEqual(_metric_value(self.profile, "winrate"), "60.0% win rate")
+        self.assertEqual(_metric_value(self.profile, "mmr"), "1234")
+        self.assertEqual(_metric_value(self.profile, "wins"), "6")
+        self.assertEqual(_metric_value(self.profile, "winrate"), "60%")
         self.assertEqual(_metric_value(self.profile, "season_mmr"), "+24 season MMR")
         self.assertNotIn("season_winrate", STAT_LABELS)
+
+    def test_perfect_record_and_streak_directions(self):
+        player = PlayerProfile(user_id=1, wins=4, losses=0, current_streak=4)
+        self.assertEqual(_metric_value(player, "wins"), "4")
+        self.assertEqual(_metric_value(player, "winrate"), "100%")
+        self.assertEqual(_metric_value(player, "streak"), "W4")
+        player.losses = 2
+        player.current_streak = -2
+        self.assertEqual(_metric_value(player, "winrate"), "66.7%")
+        self.assertEqual(_metric_value(player, "streak"), "L2")
 
     def test_embed_shows_sort_and_page_context_without_duplicate_rows(self):
         embed = _leaderboard_embed("D", [self.profile], 2, 3, "season_mmr")
