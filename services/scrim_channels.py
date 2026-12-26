@@ -8,6 +8,8 @@ import discord
 from models.match import ActiveMatch
 from models.queue import QueuedPlayer
 
+logger = logging.getLogger(__name__)
+
 
 def sanitize_channel_name(name: str) -> str:
     cleaned = re.sub(r"[^a-z0-9\- ]", "", name.lower().strip())
@@ -107,7 +109,7 @@ async def _discard_lobby_channel(channel: discord.TextChannel | discord.VoiceCha
     except discord.NotFound:
         pass
     except discord.HTTPException:
-        logging.exception("Failed to remove incomplete lobby channel %s", channel.id)
+        logger.exception("Failed to remove incomplete lobby channel %s", channel.id)
 
 
 async def create_lobby_channels(
@@ -233,7 +235,7 @@ async def delete_scrim_channels(guild: discord.Guild, match: ActiveMatch) -> boo
                 pass
             except discord.HTTPException:
                 cleaned = False
-                logging.exception("Could not delete scrim channel %s", channel_id)
+                logger.exception("Could not delete scrim channel %s", channel_id)
     return cleaned
 
 

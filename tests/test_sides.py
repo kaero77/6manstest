@@ -1,9 +1,14 @@
 import unittest
+
 from models.match import ActiveMatch, TeamSide
 from models.queue import QueuedPlayer
 from models.ranks import Rank
-from services.team_formation import choose_team_side, fill_remaining_slots, start_choose_teams
 from services.embeds import team_vote_embed
+from services.team_formation import (
+    choose_team_side,
+    fill_remaining_slots,
+    start_choose_teams,
+)
 
 
 class SideTests(unittest.TestCase):

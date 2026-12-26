@@ -73,21 +73,47 @@ def restore_backup(archive_path: Path, data_dir: Path) -> None:
                 Path(temporary).unlink(missing_ok=True)
 
 
+def prune_backups(output_dir: Path, keep_days: int = 30, now: datetime | None = None) -> list[Path]:
+    """Remove only expired archives created by this tool; leave unrelated files alone."""
+    if keep_days < 1:
+        raise ValueError("Backup retention must be at least one day")
+    output_dir = output_dir.resolve()
+    cutoff = (now or datetime.now(UTC)).timestamp() - keep_days * 24 * 60 * 60
+    removed: list[Path] = []
+    if not output_dir.exists():
+        return removed
+    for archive in output_dir.glob("6mans-data-*.zip"):
+        if archive.is_symlink() or not archive.is_file():
+            continue
+        try:
+            if archive.stat().st_mtime < cutoff:
+                archive.unlink()
+                removed.append(archive)
+        except FileNotFoundError:
+            continue
+    return removed
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="operation", required=True)
     create = subparsers.add_parser("create", help="write a timestamped data backup")
     create.add_argument("--data-dir", type=Path, default=Path("data"))
     create.add_argument("--output-dir", type=Path, default=Path("backups"))
+    create.add_argument("--keep-days", type=int, default=30, help="remove older tool-created archives (default: 30)")
     restore = subparsers.add_parser("restore", help="restore a backup; stop the bot first")
     restore.add_argument("archive", type=Path)
     restore.add_argument("--data-dir", type=Path, default=Path("data"))
     args = parser.parse_args()
 
     if args.operation == "create":
+        if args.keep_days < 1:
+            parser.error("--keep-days must be at least one")
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
         result = create_backup(args.data_dir, args.output_dir / f"6mans-data-{stamp}.zip")
         print(f"Created {result}")
+        for expired in prune_backups(args.output_dir, args.keep_days):
+            print(f"Removed expired backup {expired}")
     else:
         restore_backup(args.archive, args.data_dir)
         print(f"Restored {args.archive} into {args.data_dir}; restart the bot and verify logs.")

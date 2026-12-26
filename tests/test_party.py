@@ -1,11 +1,16 @@
 import unittest
-from models.channel_manager import ChannelQueueManager
-from models.queue import QueuedPlayer
-from models.match import ActiveMatch, MatchState
-from models.ranks import Rank
-from services.team_formation import apply_balanced_teams, randomize_teams, fill_remaining_slots
-from views.match_views import TeamVoteView
 from unittest.mock import Mock
+
+from models.channel_manager import ChannelQueueManager
+from models.match import ActiveMatch, MatchState
+from models.queue import QueuedPlayer
+from models.ranks import Rank
+from services.team_formation import (
+    apply_balanced_teams,
+    fill_remaining_slots,
+    randomize_teams,
+)
+from views.match_views import TeamVoteView
 
 
 class Parties(unittest.IsolatedAsyncioTestCase):
@@ -42,8 +47,9 @@ class Parties(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(ps[i] in m.team_orange, ps[i+1] in m.team_orange)
 
     async def test_only_invited_players_can_accept(self):
-        from views.party import PartyInvite
         from unittest.mock import AsyncMock
+
+        from views.party import PartyInvite
         cog = Mock()
         invite = PartyInvite(cog, [Mock(id=i) for i in (1, 2, 3)])
         interaction = Mock()
@@ -57,8 +63,9 @@ class Parties(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(invite.accepted, {1, 2})
 
     async def test_deadline_is_fixed_and_removes_controls(self):
-        from views.party import PartyInvite
         from unittest.mock import AsyncMock, patch
+
+        from views.party import PartyInvite
         with patch("views.party.time") as clock:
             clock.monotonic.return_value = 10
             invite = PartyInvite(Mock(), [Mock(id=1), Mock(id=2)])
@@ -76,8 +83,9 @@ class Parties(unittest.IsolatedAsyncioTestCase):
                 content="Party invitation expired.", view=None)
 
     async def test_last_accept_rechecks_queue_and_closes_invite(self):
-        from views.party import PartyInvite
         from unittest.mock import AsyncMock
+
+        from views.party import PartyInvite
         cog = Mock()
         cog._opening = set()
         cog.channels = self.q

@@ -120,23 +120,26 @@ python bot.py
 ### First-time server setup
 
 1. Create Discord roles: `Rank A`, `Rank B`, `Rank C`, `Rank D`, `Rank E`, `Rank S`, `Rank X`
-2. In each scrim channel: `/setup scrimchannel`
-3. Link roles: `/setup rankrole rank:A role:@Rank A` (repeat for each)
+2. In `#6-mans-bot-test`, run `/setup queuepanel` to post the persistent queue panel.
+3. Link roles there: `/setup rankrole rank:A role:@Rank A` (repeat for each rank).
 4. Post rules: `/rules`
+5. In that same channel, run `/setup validate` as a server member with **Manage Server**. The bot must be online and its guild commands synced. The result is visible only to you; apply any listed fixes and run it again.
+
+`/setup validate` is read-only. It checks the bot's configured text channel and channel permissions, server permissions for channel creation and moving members, requested gateway intents, and linked rank-role availability/hierarchy. It cannot change Discord permissions or verify that an external host is healthy.
 
 ## Configuration
 
 | Variable | Description |
 |----------|-------------|
 | `DISCORD_TOKEN` | Bot token |
-| `GUILD_ID` | Server ID (slash commands sync here) |
+| `GUILD_ID` | Optional legacy data-migration server ID; current slash commands sync to joined guilds |
 | `QUEUE_SIZE` | Players per match (default 6) |
 | `BOT_CHANNEL_ID` | Only channel where bot commands and public messages are allowed (default `1513937364106477650`) |
 
-The bot is restricted to the configured `BOT_CHANNEL_ID`. Slash commands and persistent buttons used elsewhere are rejected, queue panels in other channels are not restored, and match chat stays in the allowed channel. Match voice channels can still be created and managed. The configured channel restriction is effective only once the corresponding branch is merged and deployed.
+The bot is restricted in code to the configured `BOT_CHANNEL_ID`. Slash commands and persistent buttons used elsewhere are rejected, queue panels in other channels are not restored, and match chat stays in the allowed channel. Match voice channels can still be created and managed. Verify actual server behavior after deployment.
 
 ## Operations and backups
 
-See [DEPLOYMENT.md](DEPLOYMENT.md) for hosting expectations and backup/restore commands. Matchmaking scope, series format, restart recovery for queues and active matches, and live server validation still need project decisions or test-guild verification.
+See [DEPLOYMENT.md](DEPLOYMENT.md) for hosting expectations and backup/restore commands. The v1 matchmaking and series rules are implemented; host selection, live server permissions, command sync, and restore behavior still need deployment verification.
 
 Guild config (roles, channels) is stored in `data/guild.json`. Player data in `data/players.json`.

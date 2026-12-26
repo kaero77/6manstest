@@ -1,0 +1,37 @@
+import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+from bot import ScrimBot
+
+
+class BotStartupTests(unittest.IsolatedAsyncioTestCase):
+    async def test_failed_guild_sync_is_retried_on_next_ready_event(self):
+        tree = SimpleNamespace(
+            sync=AsyncMock(side_effect=[None, RuntimeError("temporary API failure"), None, []]),
+            add_command=Mock(),
+        )
+        bot = SimpleNamespace(
+            user=SimpleNamespace(id=7),
+            guilds=[SimpleNamespace(id=10, name="Test Guild")],
+            change_presence=AsyncMock(),
+            tree=tree,
+            cogs={},
+            guild_store=SimpleNamespace(all_guild_ids=list),
+            queue_manager=None,
+            config=SimpleNamespace(bot_channel_id=99),
+            get_channel=Mock(return_value=None),
+            _guilds_synced=False,
+            _sync_failure_reported=False,
+        )
+
+        await ScrimBot.on_ready(bot)
+        self.assertFalse(bot._guilds_synced)
+
+        await ScrimBot.on_ready(bot)
+        self.assertTrue(bot._guilds_synced)
+        self.assertEqual(tree.sync.await_count, 4)
+
+
+if __name__ == "__main__":
+    unittest.main()

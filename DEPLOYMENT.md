@@ -2,8 +2,9 @@
 
 The repository does not select a hosting provider. Run the bot as one managed
 process on a host that supports a persistent writable volume. Store
-`DISCORD_TOKEN` in the host's secret manager, and provide `GUILD_ID`,
-`QUEUE_SIZE`, and `BOT_CHANNEL_ID` as environment variables. Do not commit a
+`DISCORD_TOKEN` in the host's secret manager, and provide `QUEUE_SIZE` and
+`BOT_CHANNEL_ID` as environment variables. `GUILD_ID` is optional and only used
+to migrate legacy single-server data. Do not commit a
 real `.env` file or a `data/` directory.
 
 Run `python bot.py` under the provider's process supervisor with automatic
@@ -19,12 +20,15 @@ are not coordinated by this lock; keep one managed bot process for the guild.
 From the repository directory, create an online snapshot with:
 
 ```powershell
-python scripts/data_backup.py create
+python scripts/data_backup.py create --keep-days 30
 ```
 
 This snapshots SQLite through SQLite's backup API and copies the JSON stores
-into a timestamped archive under `backups/`. Store those archives outside the
-bot host and keep a retention policy appropriate for the league.
+into a timestamped archive under `backups/`. Each run removes only expired
+`6mans-data-*.zip` archives older than 30 days in that output directory; other
+files are left alone. Schedule this command with the selected host's scheduler
+to create recurring backups and apply retention. Store archives outside the bot
+host.
 
 To restore, stop the bot first, then run:
 
@@ -43,7 +47,8 @@ on a copy before depending on it for production recovery.
 ## Current operational limits
 
 - `BOT_CHANNEL_ID` defaults to `1513937364106477650`; channel behavior is only
-  live after the allowlist pull request is merged and deployed.
+  enforced by the code. A deployed bot still needs a real-guild check to verify
+  that the configured channel ID and Discord permission overwrites are correct.
 - Waiting queue rosters are restored from SQLite after restart. Interrupted
   matches are cancelled rather than resumed; cleanup retries tracked temporary
   channels and does not award MMR for an unfinished series.
@@ -55,3 +60,5 @@ on a copy before depending on it for production recovery.
 - Ping cooldowns are process-local and reset after restart.
 - Test-guild permissions, Discord intents, command sync, and restore behavior
   still require live verification.
+- Schedule the backup command and a monthly restore drill with the selected
+  host/provider; this repository does not configure a host-specific scheduler.

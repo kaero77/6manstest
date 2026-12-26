@@ -3,13 +3,12 @@ SSA 6 Mans — Channel-specific ping button panel with cooldown.
 """
 
 import time
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
-from services.embeds import FOOTER_TEXT
 from services.channel_policy import ChannelRestrictedViewMixin, send_to_allowed_channel
 
 if TYPE_CHECKING:
@@ -19,7 +18,7 @@ if TYPE_CHECKING:
 _cooldowns: dict[int, float] = {}
 
 
-def _cooldown_remaining(channel_id: int, cooldown_sec: int) -> Optional[int]:
+def _cooldown_remaining(channel_id: int, cooldown_sec: int) -> int | None:
     now = time.time()
     last = _cooldowns.get(channel_id, 0.0)
     remaining = int(cooldown_sec - (now - last))
@@ -97,7 +96,7 @@ class PingPanelCog(commands.Cog):
             await interaction.response.send_message("This command must be used in a text channel.", ephemeral=True)
             return
 
-        scrim_cog: Optional[ScrimCog] = self.bot.get_cog("ScrimCog")
+        scrim_cog: ScrimCog | None = self.bot.get_cog("ScrimCog")
         if scrim_cog is None:
             await interaction.response.send_message("ScrimCog not loaded.", ephemeral=True)
             return

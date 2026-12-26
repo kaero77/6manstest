@@ -7,9 +7,10 @@ Zero event-loop blocking. Guaranteed sub-2s followup resolution.
 import asyncio
 import io
 import json
+import logging
 import urllib.request
 from pathlib import Path
-from typing import Optional
+from urllib.error import URLError
 
 import discord
 from discord import app_commands
@@ -18,9 +19,10 @@ from PIL import Image
 
 from models.player_store import PlayerProfile
 from models.ranks import Rank
-
 from services.embeds import FOOTER_TEXT
 from services.leaderboard_drawer import render as render_image
+
+logger = logging.getLogger(__name__)
 
 LEADERBOARD_STATE_PATH = Path("data/leaderboard_state.json")
 PER_PAGE = 10
@@ -80,7 +82,7 @@ def _build_sync(
     player_dicts = []
     for p in page_profiles:
         uid = p.user_id
-        avatar_im: Optional[Image.Image] = None
+        avatar_im: Image.Image | None = None
         url = avatar_urls.get(uid)
         if url:
             try:
@@ -88,8 +90,8 @@ def _build_sync(
                 with urllib.request.urlopen(req, timeout=5) as resp:
                     if resp.status == 200:
                         avatar_im = Image.open(io.BytesIO(resp.read())).convert("RGBA")
-            except Exception:
-                pass
+            except (OSError, TimeoutError, URLError, ValueError):
+                logger.debug("Could not load avatar for leaderboard player %s", uid, exc_info=True)
 
         last_mmr = rank_state.get(str(uid))
         change = None
@@ -244,7 +246,7 @@ class LeaderboardCog(commands.Cog):
     ])
     async def leaderboard(
         self, interaction: discord.Interaction,
-        rank: Optional[app_commands.Choice[str]] = None,
+        rank: app_commands.Choice[str] | None = None,
     ) -> None:
         if interaction.guild is None:
             return

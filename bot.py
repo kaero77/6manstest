@@ -14,6 +14,7 @@ from models.player_store import PlayerStore
 from models.rank_roles_store import RankRolesStore
 from ping_panel import PingPanelCog, QueuePingView
 from queue_manager import QueueManager
+from services.channel_policy import send_to_allowed_channel
 from services.process_lock import ProcessLock
 from system_control import SystemControlCog
 from views import register_persistent_views
@@ -51,6 +52,7 @@ class ScrimBot(commands.Bot):
         self.scrim_cog: ScrimCog | None = None
         self.queue_manager: QueueManager | None = None
         self._guilds_synced = False
+        self._sync_failure_reported = False
 
     async def setup_hook(self) -> None:
         self.scrim_cog = ScrimCog(self, self.config, self.store, self.guild_store, self.rank_roles_store)
@@ -83,21 +85,43 @@ class ScrimBot(commands.Bot):
         )
 
         if not self._guilds_synced:
+            sync_failed = False
             try:
                 # Remove stale global commands from Discord's API
                 await self.tree.sync(guild=None)
                 logger.info("Cleared stale global commands from Discord API")
+            except Exception:
+                logger.exception("Could not clear stale global commands; will retry guild command sync")
+                sync_failed = True
 
-                for guild in self.guilds:
-                    # Re-register commands to this guild from each cog
+            for guild in self.guilds:
+                try:
+                    # Re-register commands idempotently so a partial sync can be retried.
                     for cog in self.cogs.values():
                         for cmd in cog.get_app_commands():
-                            self.tree.add_command(cmd, guild=guild)
-                    gs = await self.tree.sync(guild=guild)
-                    logger.info("Synced %d commands to guild %s", len(gs), guild.name)
-            except Exception as exc:
-                logger.error("Command sync failed: %s", exc)
-            self._guilds_synced = True
+                            self.tree.add_command(cmd, guild=guild, override=True)
+                    synced = await self.tree.sync(guild=guild)
+                    logger.info("Synced %d commands to guild %s", len(synced), guild.name)
+                except Exception:
+                    logger.exception("Command sync failed for guild %s; will retry on reconnect", guild.id)
+                    sync_failed = True
+
+            self._guilds_synced = not sync_failed
+            if sync_failed and not self._sync_failure_reported:
+                channel = self.get_channel(self.config.bot_channel_id)
+                if channel is not None:
+                    try:
+                        await send_to_allowed_channel(
+                            channel,
+                            self.config.bot_channel_id,
+                            "⚠️ Slash-command sync failed. The bot will retry automatically; check its logs if commands stay unavailable.",
+                            allowed_mentions=discord.AllowedMentions.none(),
+                        )
+                    except discord.HTTPException:
+                        logger.exception("Could not post command-sync warning to the configured bot channel")
+                self._sync_failure_reported = True
+            elif not sync_failed:
+                self._sync_failure_reported = False
 
         for gid in self.guild_store.all_guild_ids():
             for ch_id in self.guild_store.get_ping_buttons(gid):
