@@ -38,6 +38,7 @@ class PlayerProfile:
     season_wins: int = 0
     season_losses: int = 0
     season_mmr_delta: int = 0
+    season_peak_mmr: int = 0
     trial_rank: Rank | None = None
     trial_votes: set[int] = field(default_factory=set)
 
@@ -76,6 +77,7 @@ class PlayerProfile:
             "season_wins": self.season_wins,
             "season_losses": self.season_losses,
             "season_mmr_delta": self.season_mmr_delta,
+            "season_peak_mmr": self.season_peak_mmr,
             "trial_rank": self.trial_rank.value if self.trial_rank else None,
             "trial_votes": sorted(self.trial_votes),
         }
@@ -100,6 +102,7 @@ class PlayerProfile:
             career_wins=data.get("career_wins", data.get("wins", 0)),
             career_losses=data.get("career_losses", data.get("losses", 0)),
             season_key=data.get("season_key"),
+            season_peak_mmr=data.get("season_peak_mmr", 0),
             season_games=data.get("season_games", 0),
             season_wins=data.get("season_wins", 0),
             season_losses=data.get("season_losses", 0),
@@ -152,12 +155,13 @@ class PlayerStore:
 
     def rank_check(self, user_id: int, mmr: int, rank: Rank) -> PlayerProfile:
         profile = self.get(user_id)
+        self._ensure_season(profile)
         profile.rank_checked = True
         profile.checked_mmr = mmr
         profile.scrim_mmr = mmr
         profile.rank_checked_at = datetime.now(UTC).isoformat()
         profile.rank = rank
-        profile.peak_mmr = max(profile.peak_mmr, mmr)
+        self._track_peaks(profile)
         profile.games_played = 0
         profile.wins = 0
         profile.losses = 0
@@ -169,6 +173,7 @@ class PlayerStore:
 
     def set_rank(self, user_id: int, rank: Rank | None) -> PlayerProfile:
         profile = self.get(user_id)
+        self._ensure_season(profile)
         current_mmr = profile.effective_mmr
         if profile.rank != rank:
             profile.games_played = 0
@@ -186,7 +191,7 @@ class PlayerStore:
             profile.scrim_mmr = None
             profile.rank_checked_at = None
         else:
-            profile.peak_mmr = max(profile.peak_mmr, profile.effective_mmr)
+            self._track_peaks(profile)
         self._save()
         return profile
 
@@ -200,10 +205,10 @@ class PlayerStore:
 
     def adjust_mmr(self, user_id: int, delta: int) -> PlayerProfile:
         profile = self.get(user_id)
+        self._ensure_season(profile)
         before_mmr = profile.effective_mmr
         profile.scrim_mmr = max(0, before_mmr + delta)
-        profile.peak_mmr = max(profile.peak_mmr, profile.scrim_mmr)
-        self._ensure_season(profile)
+        self._track_peaks(profile)
         profile.season_mmr_delta += profile.scrim_mmr - before_mmr
         self._save()
         return profile
@@ -217,7 +222,14 @@ class PlayerStore:
             profile.season_wins = 0
             profile.season_losses = 0
             profile.season_mmr_delta = 0
+            profile.season_peak_mmr = 0
+        profile.season_peak_mmr = max(profile.season_peak_mmr, profile.effective_mmr)
         return key
+
+    @classmethod
+    def _track_peaks(cls, profile: PlayerProfile) -> None:
+        cls._ensure_season(profile)
+        profile.peak_mmr = max(profile.peak_mmr, profile.effective_mmr)
 
     def record_game(self, user_id: int, won: bool, *, mmr_delta: int | None = None) -> PlayerProfile:
         profile = self.get(user_id)
@@ -242,17 +254,17 @@ class PlayerStore:
             profile.scrim_mmr = max(0, before_mmr - delta)
         profile.best_win_streak = max(profile.best_win_streak, profile.current_streak)
         actual_delta = profile.effective_mmr - before_mmr
-        profile.peak_mmr = max(profile.peak_mmr, profile.effective_mmr)
+        self._track_peaks(profile)
         profile.season_mmr_delta += actual_delta
         self._save()
         return profile
 
     def set_mmr(self, user_id: int, mmr: int) -> PlayerProfile:
         profile = self.get(user_id)
+        self._ensure_season(profile)
         before_mmr = profile.effective_mmr
         profile.scrim_mmr = max(0, int(mmr))
-        profile.peak_mmr = max(profile.peak_mmr, profile.scrim_mmr)
-        self._ensure_season(profile)
+        self._track_peaks(profile)
         profile.season_mmr_delta += profile.scrim_mmr - before_mmr
         self._save()
         return profile
@@ -315,7 +327,7 @@ class PlayerStore:
         profile.rank = nxt
         profile.scrim_mmr = RANK_MMR[nxt]
         profile.season_mmr_delta += profile.scrim_mmr - before_mmr
-        profile.peak_mmr = max(profile.peak_mmr, profile.scrim_mmr)
+        self._track_peaks(profile)
         profile.games_played = 0
         profile.wins = 0
         profile.losses = 0
@@ -370,7 +382,7 @@ class PlayerStore:
         profile.rank = new_rank
         profile.scrim_mmr = RANK_MMR.get(new_rank, profile.effective_mmr)
         profile.season_mmr_delta += profile.scrim_mmr - before_mmr
-        profile.peak_mmr = max(profile.peak_mmr, profile.scrim_mmr)
+        self._track_peaks(profile)
         profile.games_played = 0
         profile.wins = 0
         profile.losses = 0
@@ -405,6 +417,7 @@ class PlayerStore:
             "season_wins": profile.season_wins,
             "season_losses": profile.season_losses,
             "season_mmr_delta": profile.season_mmr_delta,
+            "season_peak_mmr": profile.season_peak_mmr,
             "trial_rank": profile.trial_rank.value if profile.trial_rank else None,
             "trial_votes": sorted(profile.trial_votes),
         }
@@ -422,6 +435,7 @@ class PlayerStore:
         profile.career_games = int(snapshot.get("career_games", profile.career_games))
         profile.career_wins = int(snapshot.get("career_wins", profile.career_wins))
         profile.career_losses = int(snapshot.get("career_losses", profile.career_losses))
+        profile.season_peak_mmr = int(snapshot.get("season_peak_mmr", profile.effective_mmr))
         profile.season_key = snapshot.get("season_key", profile.season_key)
         profile.season_games = int(snapshot.get("season_games", profile.season_games))
         profile.season_wins = int(snapshot.get("season_wins", profile.season_wins))

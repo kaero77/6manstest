@@ -8,7 +8,7 @@ import discord
 
 from cogs.scrim import ScrimCog
 from models.guild_store import GuildStore
-from models.match import MatchState
+from models.match import ActiveMatch, MatchState
 from models.match_history import MatchHistoryStore
 from models.player_store import PlayerStore
 from models.ranks import Rank
@@ -111,13 +111,59 @@ class MatchFlow(IsolatedAsyncioTestCase):
             self.assertTrue(overwrites[discord.Object(id=member.id)].view_channel)
         self.assertIn("<#11>", self.queue.send.await_args.kwargs["content"])
         self.assertFalse(any("embed" in call.kwargs for call in self.queue.send.await_args_list))
-        lobby_embed = self.chat.send.await_args_list[0].kwargs["embed"]
-        self.assertIn("Password", next(field.value for field in lobby_embed.fields if field.name == "PRIVATE MATCH"))
+        self.assertIsNone(match.private_match_name)
+        self.assertIsNone(match.private_match_password)
+        for call in self.chat.send.await_args_list:
+            self.assertNotIn("Password", call.kwargs["embed"].description)
         self.assertIn(11, self.cog.queue_manager.interrupted_matches()[0]["channel_ids"])
         for call in self.chat.send.await_args_list:
             view = call.kwargs["view"]
             self.assertTrue(await view.interaction_check(self.click(self.members[0], self.chat)))
             self.assertFalse(await view.interaction_check(self.click(self.members[0], self.queue)))
+
+    async def test_private_info_follows_team_selection_and_uses_queue_rank(self):
+        self.cog.guild_store.set_channel_rank_link(100, 10, 90)
+        self.cog.guild_store.set_rank_role(100, Rank.S, 90)
+        match = await self.ready()
+        with patch("cogs.scrim.secrets.randbelow", return_value=7):
+            await self.choose_balance()
+        self.assertEqual(match.private_match_name, "S000007")
+        self.assertEqual(match.private_match_password, "S000007")
+        embeds = [call.kwargs["embed"] for call in self.chat.send.await_args_list]
+        self.assertIn("Teams Locked", embeds[-3].title)
+        self.assertIn("Private Match Info", embeds[-2].title)
+        self.assertEqual(embeds[-2].description.count("S000007"), 2)
+        self.assertIn("Confirm the Match Result", embeds[-1].title)
+        self.assertNotIn("S000007", str(self.queue.send.await_args_list))
+
+    async def test_same_random_draw_across_three_live_queues(self):
+        matches = [ActiveMatch(str(i), i, [], channel_prefix="rank-x") for i in (10, 20, 30)]
+        for match in matches:
+            self.cog.channels.store_match(match)
+
+        async def start(match):
+            await asyncio.sleep(0)
+            self.cog._reserve_match_code(self.guild, match)
+            await asyncio.sleep(0)
+            self.cog._reserve_match_code(self.guild, match)
+
+        with patch("cogs.scrim.secrets.randbelow", return_value=42) as draw:
+            await asyncio.gather(*(start(match) for match in matches))
+        self.assertEqual(draw.call_count, 3)
+        self.assertEqual({m.private_match_name for m in matches}, {"X000042", "X000043", "X000044"})
+        for match in matches:
+            self.assertEqual(match.private_match_password, match.private_match_name)
+
+    async def test_rank_role_and_unlinked_queue_fallbacks(self):
+        match = await self.ready()
+        self.assertEqual(self.cog._queue_prefix(self.guild, match), "A")
+        match.players[0].rank = Rank.B
+        self.assertEqual(self.cog._queue_prefix(self.guild, match), "Q")
+        match.channel_prefix = "rank-d-queue"
+        self.assertEqual(self.cog._queue_prefix(self.guild, match), "D")
+        self.cog.guild_store.set_channel_rank_link(100, 10, 91)
+        self.guild.get_role.return_value.name = "Rank X"
+        self.assertEqual(self.cog._queue_prefix(self.guild, match), "X")
 
     async def test_voice_events_refresh_lobby_roster_and_close_old_controls(self):
         panel = QueuePanelView(self.cog, 10)

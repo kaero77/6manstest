@@ -13,10 +13,9 @@ HELP_CONTENT = {
         "4. Vote for a team method, play the series, then vote for each game winner."),
     ),
     "queue": (
-        "👥 Queue & Parties",
+        "👥 Queue",
         ("Use the queue panel buttons to **Join Queue** or **Leave Queue**. "
         "Use **My Queue Status** for your position and wait time.\n"
-        "Use `/party` to invite one or two teammates; everyone must accept before the group joins together.\n"
         "If the queue says you are already queued or playing, leave the other queue or finish that match first."),
     ),
     "match": (
@@ -55,7 +54,7 @@ class HelpTopicSelect(discord.ui.Select):
     def __init__(self, *, is_staff: bool) -> None:
         options = [
             discord.SelectOption(label="Quick Start", value="start", emoji="🚀", default=True),
-            discord.SelectOption(label="Queue & Parties", value="queue", emoji="👥"),
+            discord.SelectOption(label="Queue", value="queue", emoji="👥"),
             discord.SelectOption(label="Match Flow", value="match", emoji="🎮"),
             discord.SelectOption(label="Ranks & Stats", value="rank", emoji="📈"),
         ]

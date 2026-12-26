@@ -1,6 +1,7 @@
 import asyncio
 import logging
-import random
+import re
+import secrets
 import sqlite3
 import time
 from contextlib import AsyncExitStack
@@ -40,6 +41,7 @@ from services.embeds import (
     draft_embed,
     lobby_ready_embed,
     match_ready_embed,
+    private_match_embed,
     rank_card_embed,
     team_vote_embed,
     winner_vote_embed,
@@ -281,9 +283,6 @@ class ScrimCog(commands.Cog):
             channel_prefix=sanitize_channel_name(channel.name),
             match_number=self.guild_store.next_match_number(guild.id, channel.id),
         )
-        code = f"{random.randint(0, 999999):06d}"
-        match.private_match_name = code
-        match.private_match_password = code
         category = resolve_category(guild, channel, self.guild_store.get_scrim_category(guild.id))
         if self.queue_manager:
             self.queue_manager.begin_active_match(
@@ -599,6 +598,44 @@ class ScrimCog(commands.Cog):
             logger.exception("Failed to close team selection")
         await self._finalize_teams_and_create_channels(interaction.guild, match)
 
+    def _queue_prefix(self, guild: discord.Guild, match: ActiveMatch) -> str:
+        role_id = self.guild_store.get_channel_rank_link(guild.id, match.lobby_channel_id)
+        if role_id:
+            for rank in Rank:
+                if self.guild_store.get_rank_role(guild.id, rank) == role_id:
+                    return rank.value
+            role = guild.get_role(role_id)
+            if role:
+                label = re.search(r"\brank[\s_-]*([A-ESX])\b", role.name, re.IGNORECASE)
+                if label:
+                    return label.group(1).upper()
+                if role.name.strip().upper() in {rank.value for rank in Rank}:
+                    return role.name.strip().upper()
+        label = re.search(r"(?:^|-)rank-?([a-esx])(?:-|$)", match.channel_prefix, re.IGNORECASE)
+        if label:
+            return label.group(1).upper()
+        ranks = {player.rank.value for player in match.players}
+        return ranks.pop() if len(ranks) == 1 else "Q"
+
+    def _reserve_match_code(self, guild: discord.Guild, match: ActiveMatch) -> None:
+        # Keep selection and reservation synchronous across all queues on this bot.
+        if match.private_match_name:
+            return
+        prefix = self._queue_prefix(guild, match)
+        used = {
+            int(code[1:])
+            for other in self.channels.all_active_matches()
+            for code in (other.private_match_name, other.private_match_password)
+            if code and code.startswith(prefix) and len(code) == 7 and code[1:].isdecimal()
+        }
+        # Pick an index in the free numbers, then skip the occupied slots.
+        number = secrets.randbelow(1_000_000 - len(used))
+        for taken in sorted(used):
+            if taken > number:
+                break
+            number += 1
+        match.private_match_name = match.private_match_password = f"{prefix}{number:06d}"
+
     async def _finalize_teams_and_create_channels(self, guild: discord.Guild, match: ActiveMatch) -> None:
         match.state = MatchState.ACTIVE
         queue_ch = guild.get_channel(match.lobby_channel_id)
@@ -622,6 +659,8 @@ class ScrimCog(commands.Cog):
                 match.voice_orange_id = voice_orange.id
                 match.voice_blue_id = voice_blue.id
                 await send_to_allowed_channel(text_ch, match.text_channel_id, embed=match_ready_embed(match))
+                self._reserve_match_code(guild, match)
+                await send_to_allowed_channel(text_ch, match.text_channel_id, embed=private_match_embed(match))
                 view = WinnerVoteView(self, match.match_id)
                 await send_to_allowed_channel(
                     text_ch,
@@ -1196,7 +1235,6 @@ class ScrimCog(commands.Cog):
                 "`/help` - quick start and topic-by-topic guide\n"
                 "`/vote @player` - vote on an active promotion trial\n"
                 "`/join` / `/leave` - queue controls\n"
-                "`/party` - invite one or two teammates\n"
                 "`/queue` - repost the queue panel\n"
                 "`/rules` - rank and promotion rules"
             ),
@@ -1655,21 +1693,6 @@ class ScrimCog(commands.Cog):
         except Exception as e:
             await interaction.followup.send(f"Error reverting match: {e}", ephemeral=True)
             raise
-
-    @app_commands.command(name="party", description="Invite one or two teammates to queue together")
-    async def party(self, interaction: discord.Interaction, teammate: discord.Member, third: discord.Member | None = None):
-        from views.party import PartyInvite
-        members = [interaction.user, teammate] + ([third] if third else [])
-        if not self._require_scrim_channel(interaction) or not isinstance(interaction.channel, discord.TextChannel):
-            await interaction.response.send_message("Use a queue channel.", ephemeral=True)
-            return
-        if len({m.id for m in members}) != len(members) or any(m.bot for m in members):
-            await interaction.response.send_message("Choose distinct human players.", ephemeral=True)
-            return
-        view = PartyInvite(self, members)
-        view.origin = interaction
-        await interaction.response.send_message(view.summary(), view=view,
-                                                allowed_mentions=discord.AllowedMentions(users=True))
 
     @app_commands.command(name="join", description="Join the 6-man queue in this channel")
     async def join(self, interaction: discord.Interaction) -> None:

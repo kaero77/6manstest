@@ -62,12 +62,6 @@ def lobby_ready_embed(match: ActiveMatch) -> discord.Embed:
         marker = "✅" if player.user_id in ready else "◌"
         rows.append(f"{marker} <@{player.user_id}>  ·  Rank **{player.rank.value}**  ·  {player.mmr:,} MMR")
 
-    custom = ""
-    if match.private_match_name and match.private_match_password:
-        custom = (
-            f"**Name** `{match.private_match_name}`    **Password** `{match.private_match_password}`"
-        )
-
     embed = discord.Embed(
         title=f"Match Lobby  ·  #{match.match_number}",
         description="Join the lobby voice channel below. Your status updates automatically.",
@@ -85,8 +79,6 @@ def lobby_ready_embed(match: ActiveMatch) -> discord.Embed:
         embed.add_field(name="MATCH ROOM", value=f"<#{match.text_channel_id}>", inline=True)
     if match.lobby_voice_id:
         embed.add_field(name="LOBBY VOICE", value=f"<#{match.lobby_voice_id}>", inline=True)
-    if custom:
-        embed.add_field(name="PRIVATE MATCH", value=custom, inline=False)
     _apply_footer(embed, "MATCH LOBBY")
     return embed
 
@@ -185,6 +177,18 @@ def match_ready_embed(match) -> discord.Embed:
     )
     _apply_footer(embed, "MATCH IN PROGRESS")
     return embed
+
+
+def private_match_embed(match: ActiveMatch) -> discord.Embed:
+    embed = discord.Embed(
+        title="Private Match Info",
+        description=(
+            f"**Name**  `{match.private_match_name}`\n"
+            f"**Password**  `{match.private_match_password}`"
+        ),
+        color=COLOR_BLURPLE,
+    )
+    return apply_branding(embed, "PRIVATE MATCH")
 
 
 def winner_vote_embed(match, votes_required: int) -> discord.Embed:

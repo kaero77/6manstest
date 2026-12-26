@@ -13,6 +13,13 @@ class HelpUiTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("/setup validate", help_embed("staff", is_staff=True).description)
         self.assertNotIn("/setup validate", help_embed("staff", is_staff=False).description)
 
+    def test_queue_commands_exclude_party_invites(self):
+        from cogs.scrim import ScrimCog
+        commands = {cmd.name for cmd in ScrimCog.__cog_app_commands__}
+        self.assertNotIn("party", commands)
+        self.assertTrue({"join", "leave", "queue"} <= commands)
+        self.assertNotIn("/party", help_embed("queue").description)
+
     def test_staff_topic_is_not_offered_to_players(self):
         view = HelpView(is_staff=False)
         self.assertNotIn("staff", [option.value for option in view.children[0].options])
@@ -27,6 +34,6 @@ class HelpUiTests(unittest.IsolatedAsyncioTestCase):
 
         interaction.response.edit_message.assert_awaited_once()
         kwargs = interaction.response.edit_message.await_args.kwargs
-        self.assertIn("Queue & Parties", kwargs["embed"].title)
+        self.assertIn("Queue", kwargs["embed"].title)
         self.assertIs(kwargs["view"], view)
         self.assertEqual([option.value for option in select.options if option.default], ["queue"])

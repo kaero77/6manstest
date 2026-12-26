@@ -11,7 +11,7 @@ from discord.ext import commands
 
 from models.player_store import PlayerProfile
 from models.ranks import Rank
-from models.seasons import season_values
+from models.seasons import current_season_key
 from services.channel_policy import ChannelRestrictedViewMixin
 from services.embeds import COLOR_BLURPLE, FOOTER_TEXT, apply_branding
 from services.leaderboard_drawer import render as render_leaderboard
@@ -22,11 +22,13 @@ PER_PAGE = 10
 MEDAL = {1: "\U0001f947", 2: "\U0001f948", 3: "\U0001f949"}
 STAT_LABELS = {
     "mmr": "MMR", "wins": "Wins", "winrate": "Win Rate %", "streak": "Streak",
-    "season_mmr": "Season MMR", "season_winrate": "Season Win Rate",
+    "peak_mmr": "Peak MMR",
 }
 
 
-async def _leaderboard_file(guild: discord.Guild, profiles: list[PlayerProfile]) -> discord.File | None:
+async def _leaderboard_file(
+    guild: discord.Guild, profiles: list[PlayerProfile], stat: str = "mmr", page: int = 1
+) -> discord.File | None:
     """Build the leaderboard image, using Discord avatars when available."""
     from PIL import Image
 
@@ -51,35 +53,44 @@ async def _leaderboard_file(guild: discord.Guild, profiles: list[PlayerProfile])
         member = guild.get_member(profile.user_id)
         rows.append({
             "user_id": profile.user_id,
+            "position": (page - 1) * PER_PAGE + len(rows) + 1,
+            "display_value": _metric_value(profile, stat),
+            "metric_label": STAT_LABELS.get(stat, "MMR"),
             "username": member.display_name if member else f"Player {profile.user_id}",
             "rank_label": profile.rank.value if profile.rank else "?",
             "avatar": avatar,
             "mmr": profile.effective_mmr,
             "wins": profile.wins,
             "losses": profile.losses,
-            "win_rate": profile.wins / profile.games_played * 100 if profile.games_played else 0,
-            "streak": profile.current_streak,
+            "streak": 0 if stat == "streak" else profile.current_streak,
             "rank_change": None,
         })
     image_data = await asyncio.to_thread(render_leaderboard, rows)
     return discord.File(io.BytesIO(image_data), filename="leaderboard.png")
 
 
+def _win_rate(profile: PlayerProfile) -> float:
+    games = profile.wins + profile.losses
+    return 100 * profile.wins / games if games else 0.0
+
+
+def _season_peak(profile: PlayerProfile) -> int:
+    if profile.season_key != current_season_key():
+        return profile.effective_mmr
+    return max(profile.season_peak_mmr, profile.effective_mmr)
+
+
 def _metric_value(profile: PlayerProfile, stat: str) -> str:
     if stat == "wins":
-        return f"{profile.wins} wins"
+        return str(profile.wins)
     if stat == "winrate":
-        rate = profile.wins / profile.games_played * 100 if profile.games_played else 0
-        return f"{rate:.1f}% win rate"
+        return f"{_win_rate(profile):.1f}".removesuffix(".0") + "%"
     if stat == "streak":
-        return f"{profile.current_streak:+d} streak"
-    if stat in {"season_mmr", "season_winrate"}:
-        games, wins, _, delta = season_values(profile)
-        if stat == "season_winrate":
-            rate = wins / games * 100 if games else 0
-            return f"{rate:.1f}% season win rate"
-        return f"{delta:+d} season MMR"
-    return f"{profile.effective_mmr} MMR"
+        streak = profile.current_streak
+        return f"W{streak}" if streak > 0 else f"L{-streak}" if streak < 0 else "0"
+    if stat == "peak_mmr":
+        return str(_season_peak(profile))
+    return str(profile.effective_mmr)
 
 
 def _leaderboard_embed(rank_value: str, profiles: list[PlayerProfile], page: int, total_pages: int, stat: str) -> discord.Embed:
@@ -89,6 +100,8 @@ def _leaderboard_embed(rank_value: str, profiles: list[PlayerProfile], page: int
         description=f"**Sorted by {metric}**  ·  Page {page} of {total_pages}\nTop {len(profiles)} players in this view",
         color=COLOR_BLURPLE,
     )
+    if stat == "peak_mmr":
+        embed.description += f" · Season {current_season_key()}"
     embed.set_image(url="attachment://leaderboard.png")
     apply_branding(embed, "LEADERBOARD", footer_text=f"{FOOTER_TEXT}  ·  Use the menus to change sort or page")
     return embed
@@ -110,20 +123,14 @@ def _save_state(state: dict) -> None:
 
 def _sort_key(stat: str):
     def key(p: PlayerProfile):
-        wr = p.wins / p.games_played * 100 if p.games_played > 0 else 0.0
         if stat == "wins":
             return (-p.wins, -p.effective_mmr, p.user_id)
         if stat == "winrate":
-            return (-wr, -p.effective_mmr, p.user_id)
+            return (-_win_rate(p), -p.effective_mmr, p.user_id)
         if stat == "streak":
             return (-p.current_streak, -p.effective_mmr, p.user_id)
-        if stat == "season_mmr":
-            _, wins, _, delta = season_values(p)
-            return (-delta, -wins, p.user_id)
-        if stat == "season_winrate":
-            games, wins, _, delta = season_values(p)
-            rate = wins / games * 100 if games else 0.0
-            return (-rate, -delta, p.user_id)
+        if stat == "peak_mmr":
+            return (-_season_peak(p), -p.effective_mmr, p.user_id)
         return (-p.effective_mmr, -p.wins, p.user_id)
     return key
 
@@ -166,10 +173,8 @@ def _build_leaderboard_text(
         elif p.current_streak < 0:
             streak_str = f"\U0001f480{abs(p.current_streak)}"
 
-        _, season_wins, season_losses, season_delta = season_values(p)
-        seasonal = f" `{season_wins}-{season_losses} {season_delta:+d}`" if stat in {"season_mmr", "season_winrate"} else ""
         lines.append(
-            f"{medal} `{rank_str:<3}` {arrow} `{name:<18}` `{mmr} MMR` `{record:<5}`{seasonal} {streak_str}"
+            f"{medal} `{rank_str:<3}` {arrow} `{name:<18}` `{mmr} MMR` `{record:<5}` {streak_str}"
         )
 
     _save_state(state)
@@ -238,7 +243,7 @@ class LeaderboardView(ChannelRestrictedViewMixin, discord.ui.View):
             return
 
         page_profiles, page, total_pages = self._sorted_slice()
-        stat_opts = {"mmr": "MMR", "wins": "Wins", "winrate": "Win Rate %", "streak": "Streak", "season_mmr": "Season MMR", "season_winrate": "Season Win Rate"}
+        stat_opts = STAT_LABELS
 
         self.stat_select.placeholder = f"Sort by: {stat_opts.get(self.stat, 'MMR')}"
         for o in self.stat_select.options:
@@ -258,7 +263,7 @@ class LeaderboardView(ChannelRestrictedViewMixin, discord.ui.View):
         }
         _build_leaderboard_text(page_profiles, _load_state(), member_map, self.stat)
         embed = _leaderboard_embed(self.rank_value, page_profiles, page, total_pages, self.stat)
-        attachment = await _leaderboard_file(guild, page_profiles)
+        attachment = await _leaderboard_file(guild, page_profiles, self.stat, page)
         await interaction.followup.edit_message(interaction.message.id, attachments=[attachment], embed=embed, view=self)
 
 

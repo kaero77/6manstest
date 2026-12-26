@@ -126,7 +126,7 @@ def render(players: list[dict]) -> bytes:
         mmr         : int
         wins        : int
         losses      : int
-        win_rate    : float          (0–100)
+        display_value: str           (selected metric)
         streak      : int            (+N win streak, -N loss streak)
         rank_change : int | None     (+1 up, -1 down, None stable)
 
@@ -147,7 +147,13 @@ def render(players: list[dict]) -> bytes:
     right_label = "LEADERBOARD"
     draw.text((W - PAD - draw.textlength(right_label, font=small), 16), right_label, fill=BLURPLE, font=small)
     draw.text((W - PAD - 190, HEADER_H - 26), "RECORD", fill=MUTED, font=small)
-    draw.text((W - PAD - 86, HEADER_H - 26), "MMR", fill=MUTED, font=small)
+    metric_label = str(players[0].get("metric_label", "MMR")).upper() if n else "MMR"
+    draw.text(
+        (W - PAD - draw.textlength(metric_label, font=small), HEADER_H - 26),
+        metric_label,
+        fill=MUTED,
+        font=small,
+    )
     draw.line((PAD, HEADER_H - 1, W - PAD, HEADER_H - 1), fill=DIVIDER, width=1)
 
     # ── Empty state ───────────────────────────────────────────
@@ -160,7 +166,7 @@ def render(players: list[dict]) -> bytes:
     # ── Rows ──────────────────────────────────────────────────
     for i, p in enumerate(players):
         y0 = HEADER_H + 6 + i * ROW_H
-        rank = i + 1
+        rank = p.get("position", i + 1)
         accent = RANK_ACCENT.get(rank, BLURPLE)
         ym = y0 + ROW_H // 2
 
@@ -218,7 +224,8 @@ def render(players: list[dict]) -> bytes:
             draw.text((badge_x + 7, ym - 10), badge, fill=accent, font=small)
 
         # ── Right side: MMR + W/L ──────────────────────────────
-        mmr_t = f"{int(p.get('mmr', 0)):,}"
+        mmr_t = str(p.get("display_value", f"{int(p.get('mmr', 0)):,}"))
+        mmr_t = _clamped_text(draw, bold, mmr_t, 166)
         wl_t = f"{p.get('wins', 0)}W – {p.get('losses', 0)}L"
 
         x_mmr = W - PAD - draw.textlength(mmr_t, font=bold)
