@@ -15,7 +15,7 @@ from models.achievements import unlocked_achievements
 from models.channel_manager import ChannelQueueManager
 from models.guild_store import GuildStore
 from models.match import ActiveMatch, MatchState, TeamSide
-from models.match_history import MatchHistoryStore, MatchResult
+from models.match_history import MatchHistoryStore, MatchResult, PendingResult
 from models.matchmaker import party_fits
 from models.mmr import calculate_mmr_delta, team_average_mmr
 from models.player_store import PlayerStore
@@ -63,6 +63,8 @@ from views.match_views import (
 if TYPE_CHECKING:
     from queue_manager import QueueManager
 
+logger = logging.getLogger(__name__)
+
 
 def is_owner_or_admin(interaction: discord.Interaction) -> bool:
     if interaction.guild is None:
@@ -93,6 +95,9 @@ class ScrimCog(commands.Cog):
         self._timeout_tasks: dict[str, asyncio.Task] = {}
         self.queue_manager: QueueManager | None = None
         self.match_history = MatchHistoryStore()
+        for entry in self.match_history.pending_results():
+            self.channels.result_locks.update(entry.snapshots)
+            logger.warning("Unresolved match %s in guild %s. Use /recoverresult.", entry.match_id, entry.guild_id)
         self._startup_recovery_ids: set[str] = set()
 
     def prepare_startup_recovery(self) -> None:
@@ -143,7 +148,7 @@ class ScrimCog(commands.Cog):
                     pass
                 except discord.HTTPException:
                     cleaned = False
-                    logging.exception("Could not clean up restarted match %s channel %s", match_id, channel_id)
+                    logger.exception("Could not clean up restarted match %s channel %s", match_id, channel_id)
 
             terminal = entry["terminal"] or self.match_history.get_result(match_id) is not None
             queue_channel = guild.get_channel(entry["lobby_channel_id"])
@@ -158,7 +163,7 @@ class ScrimCog(commands.Cog):
                 try:
                     await send_to_allowed_channel(queue_channel, self.config.bot_channel_id, notice)
                 except discord.HTTPException:
-                    logging.exception("Could not announce restart recovery for %s", match_id)
+                    logger.exception("Could not announce restart recovery for %s", match_id)
 
             if cleaned:
                 try:
@@ -166,7 +171,7 @@ class ScrimCog(commands.Cog):
                     self.queue_manager.clear_active_match(match_id)
                     self._startup_recovery_ids.discard(match_id)
                 except sqlite3.Error:
-                    logging.exception("Could not clear restart journal for %s", match_id)
+                    logger.exception("Could not clear restart journal for %s", match_id)
 
     async def _refresh_panel(self, channel_id: int) -> None:
         if self.queue_manager:
@@ -679,19 +684,19 @@ class ScrimCog(commands.Cog):
         return pre_mmr, promotions, demotions, trials, promoted_ids | demoted_ids
 
     def _undo_failed_result(self, match_id, snapshots) -> bool:
-        # The shared stores can mutate memory before a failed file write.
+        # Remove any completion record before restoring the first player.
+        # After a crash, history presence distinguishes commit from rollback.
+        try:
+            self.match_history.rollback_result(match_id)
+        except OSError:
+            logging.exception("Could not restore history for %s", match_id)
+            return False
         restored = True
         for uid, snapshot in snapshots.items():
             try:
                 self.store.restore_snapshot(uid, snapshot)
             except OSError:
                 logging.exception("Could not restore player %s for %s", uid, match_id)
-                restored = False
-        if self.match_history.get_result(match_id) is not None:
-            try:
-                self.match_history.remove_result(match_id)
-            except OSError:
-                logging.exception("Could not restore history for %s", match_id)
                 restored = False
         return restored
 
@@ -732,18 +737,42 @@ class ScrimCog(commands.Cog):
 
         match.state = MatchState.FINALIZING
         snapshots = {p.user_id: self.store.snapshot(p.user_id) for p in match.players}
+        entry = PendingResult(match.match_id, guild.id, match.lobby_channel_id,
+                              winner.value, snapshots,
+                              [channel_id for channel_id in match.all_channel_ids()
+                               if channel_id != match.lobby_channel_id])
+        try:
+            self.match_history.begin_result(entry)
+        except (OSError, ValueError):
+            logging.exception("Could not reserve result %s", match.match_id)
+            match.state = MatchState.DISPUTED
+            return await self._report_result_problem(
+                guild, match, "No stats applied. Staff should check storage and /recoverresult before retrying.")
+
+        self.channels.result_locks.update(snapshots)
+        saved = False
         try:
             pre_mmr, promotions, demotions, trials, changed_ranks = self._record_result(
                 guild, match, winner, snapshots, forced=forced)
+            saved = True
         except OSError:
             logging.exception("Saving match %s failed", match.match_id)
-            if self._undo_failed_result(match.match_id, snapshots):
-                match.state = MatchState.DISPUTED
-                reason = "Save failed. Stats restored. Staff can retry with /forceend after checking storage."
-            else:
+            if not self._undo_failed_result(match.match_id, snapshots):
                 match.state = MatchState.SAVE_FAILED
-                reason = "Storage failure. Recovery incomplete. Results locked pending manual reconciliation."
-            return await self._report_result_problem(guild, match, reason)
+                return await self._report_result_problem(
+                    guild, match, "Recovery incomplete. Results locked. Staff should use /recoverresult.")
+        try:
+            self.match_history.release_result(match.match_id)
+        except OSError:
+            logging.exception("Could not release result %s", match.match_id)
+            match.state = MatchState.SAVE_FAILED
+            return await self._report_result_problem(
+                guild, match, "Results locked. Staff should use /recoverresult.")
+        self.channels.result_locks.difference_update(snapshots)
+        if not saved:
+            match.state = MatchState.DISPUTED
+            return await self._report_result_problem(
+                guild, match, "Stats restored. Staff can retry with /forceend after checking storage.")
 
         self._cancel_timeout(match.match_id)
         role_notifications = []
@@ -1071,8 +1100,10 @@ class ScrimCog(commands.Cog):
                 value=(
                     "`/rankcheck`, `/setrank`, `/assignrlcs`, `/removerank`, `/resetrankcheck`\n"
                     "`/granttrial @player` - start a qualified promotion trial\n"
+                    "`/recoverresult` - inspect or reconcile interrupted result writes\n"
                     "`/autopromo @player` - manually promote a player\n"
                     "`/clearqueue`, `/forcestart`, `/forceend`, `/revertmatch`, `/matchaudit`, `/fixscrimaccess`\n"
+                    "`/setup validate` - check bot permissions, channel, roles, and intents\n"
                     "`/setup queuepanel`, `/setup pingbutton`, `/setup rankrole`, `/setup removerankrole`, `/setup list`"
                 ),
                 inline=False,
@@ -1322,6 +1353,85 @@ class ScrimCog(commands.Cog):
             f"Adjusted <@{player.id}> by **{direction} MMR** (now {profile.effective_mmr}){rank_msg}.",
             ephemeral=True,
         )
+
+    @app_commands.command(name="recoverresult", description="Inspect locked results or reconcile one after a storage failure")
+    @app_commands.default_permissions(administrator=True)
+    @app_commands.choices(action=[
+        app_commands.Choice(name="Keep recorded result without awarding again", value="keep"),
+        app_commands.Choice(name="Void incomplete result and restore pre-match profiles", value="void"),
+    ])
+    async def recover_result(self, interaction: discord.Interaction, match_id: str | None = None,
+                             action: app_commands.Choice[str] | None = None) -> None:
+        if not is_owner_or_admin(interaction):
+            await interaction.response.send_message("Only server admins can reconcile results.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        guild = interaction.guild
+        pending = {e.match_id: e for e in self.match_history.pending_results() if e.guild_id == guild.id}
+        if not match_id:
+            lines = [f"`{mid}` in <#{entry.channel_id}> ({len(entry.snapshots)} players)"
+                     for mid, entry in list(pending.items())[:20]]
+            await interaction.followup.send("\n".join(lines) or "No locked results in this server.", ephemeral=True)
+            return
+        mid = match_id.strip().lower()
+        entry = pending.get(mid)
+        if not entry:
+            await interaction.followup.send("No matching lock in this server.", ephemeral=True)
+            return
+        result = self.match_history.get_result(mid)
+        try:
+            persisted = MatchHistoryStore(self.match_history.path).get_result(mid)
+        except (OSError, ValueError):
+            await interaction.followup.send("Cannot verify stored history. Lock retained.", ephemeral=True)
+            return
+        if result != persisted:
+            await interaction.followup.send("Stored history changed. Lock retained. Check storage and restart.", ephemeral=True)
+            return
+        if result is not None and (
+                result.get("guild_id") != guild.id or result.get("channel_id") != entry.channel_id
+                or result.get("winner_side") != entry.winner
+                or {p["user_id"] for p in result["players"]} != entry.snapshots.keys()
+                or self.match_history.has_later_player_results(mid)):
+            await interaction.followup.send("Conflicting history. Lock retained for manual review.", ephemeral=True)
+            return
+        required = "keep" if result is not None else "void"
+        if not action or action.value != required:
+            roster = " ".join(f"<@{uid}>" for uid in entry.snapshots)
+            explanation = ("History exists. Keep releases the lock without awarding again." if result else
+                           "No completed result. Void restores pre-match profiles, replacing any later manual edits.")
+            await interaction.followup.send(
+                f"Match {mid} in <#{entry.channel_id}>. Reported winner {entry.winner}. {roster}\n"
+                f"{explanation} Verify these players before using /recoverresult with action {required}.",
+                ephemeral=True)
+            return
+
+        # No await between checking the lock and committing the decision. If
+        # interrupted, repeating snapshot restoration never awards another game.
+        try:
+            if required == "void":
+                for uid, snapshot in entry.snapshots.items():
+                    self.store.restore_snapshot(uid, snapshot)
+            self.match_history.release_result(mid)
+        except OSError:
+            logging.exception("Recovery failed for %s", mid)
+            await interaction.followup.send("Storage error. Lock retained. Repair storage before retrying.", ephemeral=True)
+            return
+
+        self.channels.result_locks.difference_update(entry.snapshots)
+        active = self.channels.clear_match(mid)
+        if active:
+            active.state = MatchState.DONE
+        logging.info("Reconciled match %s in %s by %s, action %s", mid, guild.id, interaction.user.id, required)
+        outcome = "Kept the recorded result." if result else "Voided the match and restored pre-match profiles."
+        await interaction.followup.send(f"{mid} unlocked. {outcome} No new awards.", ephemeral=True)
+        for cid in entry.channels:
+            channel = guild.get_channel(cid)
+            if isinstance(channel, (discord.TextChannel, discord.VoiceChannel)):
+                try:
+                    await channel.delete(reason=f"Reconciled scrim {mid}")
+                except discord.HTTPException:
+                    logging.exception("Could not clean up recovered channel %s", cid)
+        await self._refresh_panel(entry.channel_id)
 
     @app_commands.command(name="revertmatch", description="[ADMIN] Revert a match result and restore pre-match MMR")
     @app_commands.describe(

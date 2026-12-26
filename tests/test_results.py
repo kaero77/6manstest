@@ -270,3 +270,23 @@ class Results(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(promoted.best_win_streak, 1)
         await self.cog.revertmatch.callback(self.cog, self.i, "game")
         self.assertEqual(PlayerStore(self.cog.store.path).snapshot(4), before)
+
+    async def test_journal_error_prevents_first_award(self):
+        from unittest.mock import patch
+        self.prepare_game()
+        with patch("models.match_history.write_json_atomic", side_effect=OSError("full")), self.assertLogs(level="ERROR"):
+            await self.cog._finalize_match_winner(self.i.guild, self.m, TeamSide.BLUE)
+        self.assertTrue(all(self.cog.store.get(i).career_games == 0 for i in range(6)))
+        self.assertFalse(self.cog.match_history.pending_results())
+        self.assertEqual(self.m.state, MatchState.DISPUTED)
+
+    async def test_failed_release_does_not_undo_completed_game(self):
+        from unittest.mock import patch
+        self.prepare_game()
+        with patch.object(self.cog.match_history, "release_result", side_effect=OSError("busy")), self.assertLogs(level="ERROR"):
+            await self.cog._finalize_match_winner(self.i.guild, self.m, TeamSide.BLUE)
+        reopened = MatchHistoryStore(self.cog.match_history.path)
+        self.assertEqual(reopened.pending_results()[0].match_id, "game")
+        self.assertIsNotNone(reopened.get_result("game"))
+        self.assertEqual(self.m.state, MatchState.SAVE_FAILED)
+        self.assertTrue(all(self.cog.store.get(i).career_games == 1 for i in range(6)))

@@ -20,6 +20,7 @@ class ChannelQueueManager:
 
     def __init__(self, max_size: int = 6) -> None:
         self.max_size = max_size
+        self.result_locks: set[int] = set()
         self._queues: dict[int, ScrimQueue] = {}
         self._user_channel: dict[int, int] = {}
         self._active_matches: dict[str, ActiveMatch] = {}
@@ -34,12 +35,16 @@ class ChannelQueueManager:
         return self._user_channel.get(user_id)
 
     def user_in_active_match(self, user_id: int) -> bool:
+        if user_id in self.result_locks:
+            return True
         for match in self._active_matches.values():
             if match.state in _ACTIVE_STATES and user_id in match.all_player_ids:
                 return True
         return False
 
     def join(self, channel_id: int, player: QueuedPlayer) -> tuple[bool, str]:
+        if player.user_id in self.result_locks:
+            return False, "A previous result needs staff review. Ask an admin to use /recoverresult."
         if self.user_in_active_match(player.user_id):
             return False, "You are in an active match. Finish it before joining the queue again."
 
