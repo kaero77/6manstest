@@ -8,7 +8,7 @@ from models.promotion import PromotionStatus
 from models.seasons import season_values
 from services.scrim_channels import format_team_list
 
-FOOTER_TEXT = "Made by kayvee | SSA 6 Mans"
+FOOTER_TEXT = "Made by Kayvee • Pyn • Caleb | SSA 6 Mans"
 COLOR_BLURPLE = 0x5865F2
 COLOR_CHARCOAL = 0x2B2D31
 COLOR_CRIMSON = 0xED4245
