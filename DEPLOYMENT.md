@@ -52,8 +52,8 @@ on a copy before depending on it for production recovery.
 - Waiting queue rosters are restored from SQLite after restart. Interrupted
   matches are cancelled rather than resumed; cleanup retries tracked temporary
   channels and does not award MMR for an unfinished series.
-- Results use a best-of-five series, first to three confirmed game votes. MMR is
-  applied once when the series completes, and the final score is reported.
+- A single vote round confirms the series winner. The bot applies MMR once
+  and reports the winner in the queue channel.
 - Staff force-end, result revert, and dispute actions are logged with actor,
   reason, and timestamp in the existing QueueManager SQLite database. `/matchaudit`
   displays recent actions for a match.

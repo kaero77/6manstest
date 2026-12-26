@@ -1063,46 +1063,23 @@ class ScrimCog(commands.Cog):
             if match.state != MatchState.VOTING:
                 await interaction.response.send_message("Voting is not active for this match.", ephemeral=True)
                 return
-            if match.game_transition:
-                await interaction.response.send_message("The previous game vote is being recorded. Try again in a moment.", ephemeral=True)
-                return
             match.winner_votes[interaction.user.id] = side
             required = self._votes_required(match)
-            winner = None
-            if match.orange_vote_count() >= required and match.orange_vote_count() > match.blue_vote_count():
-                winner = TeamSide.ORANGE
-            elif match.blue_vote_count() >= required and match.blue_vote_count() > match.orange_vote_count():
-                winner = TeamSide.BLUE
-            series_winner = None
+            count = match.orange_vote_count() if side == TeamSide.ORANGE else match.blue_vote_count()
+            winner = side if count >= required else None
             if winner is not None:
-                match.game_transition = True
-                series_winner = match.record_game_winner(winner)
-                match.winner_votes.clear()
-                if series_winner is not None:
-                    match.state = MatchState.FINALIZING
+                match.state = MatchState.FINALIZING
             embed = winner_vote_embed(match, required)
         if winner is None:
             await interaction.response.edit_message(embed=embed, view=WinnerVoteView(self, match_id))
             await interaction.followup.send(f"Vote set to {side.value.title()}. You can change it until the result is confirmed.", ephemeral=True)
             return
 
-        if series_winner is None:
-            try:
-                await interaction.response.edit_message(embed=embed, view=WinnerVoteView(self, match_id))
-                await interaction.followup.send(
-                    f"Game {len(match.game_winners)} confirmed: {winner.value.title()} wins. "
-                    f"Series score is Orange {match.orange_score}–{match.blue_score} Blue.", ephemeral=True
-                )
-            except discord.HTTPException:
-                logger.exception("Could not update game vote for match %s", match_id)
-            finally:
-                match.game_transition = False
-            return
         try:
             await interaction.response.edit_message(embed=embed, view=None)
         except discord.HTTPException:
             logger.exception("Could not close result vote %s", match_id)
-        await self._finalize_match_winner(interaction.guild, match, series_winner)
+        await self._finalize_match_winner(interaction.guild, match, winner)
 
     @app_commands.command(name="commands", description="List bot commands available to you")
     async def commands_list(self, interaction: discord.Interaction) -> None:
@@ -1212,9 +1189,11 @@ class ScrimCog(commands.Cog):
             entry = next(p for p in result.get("players", []) if int(p.get("user_id", -1)) == target.id)
             outcome = "W" if entry.get("won") else "L"
             delta = int(entry.get("delta", 0)) * (1 if entry.get("won") else -1)
+            orange, blue = result.get("orange_score", 0), result.get("blue_score", 0)
+            score = f" ({orange}\u2013{blue})" if orange or blue else ""
             lines.append(
                 f"`{result.get('match_id', '?')}` · {outcome} · {delta:+d} MMR · "
-                f"{result.get('winner_side', '?').title()} won ({result.get('orange_score', 0)}–{result.get('blue_score', 0)})"
+                f"{result.get('winner_side', '?').title()} won{score}"
             )
         embed = discord.Embed(title=f"Recent Matches — {target.display_name}", description="\n".join(lines), color=discord.Color.blurple())
         await interaction.response.send_message(embed=embed, ephemeral=True)
