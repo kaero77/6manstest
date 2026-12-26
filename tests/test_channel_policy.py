@@ -1,6 +1,9 @@
 import unittest
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from models.guild_store import GuildStore
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
 
@@ -23,54 +26,74 @@ class ChannelPolicyTests(unittest.IsolatedAsyncioTestCase):
         await send_to_allowed_channel(allowed, 1513937364106477650, "allowed")
         allowed.send.assert_awaited_once_with(content="allowed")
 
-    async def test_command_tree_rejects_other_channels_ephemerally(self):
-        client = discord.Client(intents=discord.Intents.none())
-        client.config = SimpleNamespace(bot_channel_id=1513937364106477650)
-        tree = ChannelRestrictedCommandTree(client)
+    def setUp(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.store = GuildStore(root / "guilds.json")
+        self.client = discord.Client(intents=discord.Intents.none())
+        self.addAsyncCleanup(self.client.close)
+        self.client.guild_store = self.store
+        self.client.scrim_cog = None
+        self.tree = ChannelRestrictedCommandTree(self.client)
+
+    def action(self, cid, command="join", sub=None, staff=False):
         interaction = MagicMock(spec=discord.Interaction)
-        interaction.channel_id = 99
+        interaction.channel_id = cid
+        interaction.channel = MagicMock(spec=discord.TextChannel, id=cid)
+        interaction.guild = SimpleNamespace(id=1)
+        interaction.type = discord.InteractionType.application_command
+        interaction.client = self.client
+        interaction.permissions = discord.Permissions(manage_guild=staff)
+        interaction.data = {"name": command, "options": [{"name": sub, "type": 1}] if sub else []}
         interaction.response.is_done.return_value = False
         interaction.response.send_message = AsyncMock()
+        return interaction
 
-        self.assertFalse(await tree.interaction_check(interaction))
-        interaction.response.send_message.assert_awaited_once_with(
-            "This bot is restricted to <#1513937364106477650>.", ephemeral=True
-        )
-        await client.close()
+    async def test_only_staff_can_bootstrap_an_unconfigured_channel(self):
+        for sub in ("scrimchannel", "queuepanel"):
+            self.assertTrue(await self.tree.interaction_check(self.action(10, "setup", sub, True)))
+            self.assertFalse(await self.tree.interaction_check(self.action(10, "setup", sub)))
+        self.assertFalse(await self.tree.interaction_check(self.action(10, "setup", "rankrole", True)))
+        self.assertFalse(await self.tree.interaction_check(self.action(10, "join", staff=True)))
+        self.store.add_scrim_channel(1, 10)
+        self.assertFalse(await self.tree.interaction_check(self.action(10, "setup", "removescrimchannel")))
+
+    async def test_channel_list_survives_restart_and_fails_closed(self):
+        for cid in (10, 11):
+            self.store.add_scrim_channel(1, cid)
+        self.client.guild_store = GuildStore(self.store.path)
+        self.assertTrue(await self.tree.interaction_check(self.action(10)))
+        self.assertTrue(await self.tree.interaction_check(self.action(11)))
+        blocked = self.action(12)
+        self.assertFalse(await self.tree.interaction_check(blocked))
+        self.assertTrue(blocked.response.send_message.await_args.kwargs["ephemeral"])
+        self.assertFalse(self.client.guild_store.is_scrim_channel(2, 10))
+        view = ChannelRestrictedViewMixin()
+        view.allowed_channel_id = 10
+        self.assertTrue(await view.interaction_check(self.action(10)))
+        self.assertFalse(await view.interaction_check(self.action(11)))
+        self.client.guild_store.remove_scrim_channel(1, 10)
+        self.assertFalse(await view.interaction_check(self.action(10)))
+        self.assertTrue(await self.tree.interaction_check(self.action(11)))
+        self.client.guild_store.remove_scrim_channel(1, 11)
+        self.assertFalse(await self.tree.interaction_check(self.action(11)))
+
+    def test_failed_settings_save_preserves_channel_scope(self):
+        self.store.add_scrim_channel(1, 10)
+        with patch.object(self.store, "_save", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                self.store.add_scrim_channel(1, 11)
+            with self.assertRaises(OSError):
+                self.store.remove_scrim_channel(1, 10)
+        self.assertEqual(self.store.list_scrim_channels(1), [10])
 
     async def test_only_match_staff_commands_in_live_room(self):
-        client = discord.Client(intents=discord.Intents.none())
-        client.config = SimpleNamespace(bot_channel_id=10)
-        client.scrim_cog = MagicMock()
-        find = client.scrim_cog.channels.find_match_in_channel
+        self.store.add_scrim_channel(1, 10)
+        self.client.scrim_cog = MagicMock()
+        find = self.client.scrim_cog.channels.find_match_in_channel
         find.return_value = SimpleNamespace(lobby_channel_id=10, text_channel_id=11)
-        tree = ChannelRestrictedCommandTree(client)
-        action = MagicMock(spec=discord.Interaction, channel_id=11,
-                           type=discord.InteractionType.application_command)
         for name in ("forceend", "fixscrimaccess", "join", "setup"):
-            action.data = {"name": name}
-            self.assertEqual(await tree.interaction_check(action), name in ("forceend", "fixscrimaccess"))
-        action.data = {"name": "forceend"}
-        action.channel_id = 12
-        self.assertFalse(await tree.interaction_check(action))
+            action = self.action(11, name, "queuepanel", True)
+            self.assertEqual(await self.tree.interaction_check(action), name in ("forceend", "fixscrimaccess"))
+        self.assertFalse(await self.tree.interaction_check(self.action(12, "forceend")))
         find.return_value = None
-        action.channel_id = 11
-        self.assertFalse(await tree.interaction_check(action))
-        await client.close()
-
-    async def test_persistent_view_rejects_other_channels(self):
-        view = ChannelRestrictedViewMixin()
-        view.allowed_channel_id = 1513937364106477650
-        interaction = MagicMock(spec=discord.Interaction)
-        interaction.channel_id = 99
-        interaction.response.is_done.return_value = False
-        interaction.response.send_message = AsyncMock()
-
-        self.assertFalse(await view.interaction_check(interaction))
-        interaction.response.send_message.assert_awaited_once_with(
-            "This bot is restricted to <#1513937364106477650>.", ephemeral=True
-        )
-
-
-if __name__ == "__main__":
-    unittest.main()
+        self.assertFalse(await self.tree.interaction_check(self.action(11, "forceend")))

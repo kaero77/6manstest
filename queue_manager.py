@@ -215,9 +215,6 @@ class QueueManager:
     async def refresh_panel(
         self, channel_id: int, *, repost: bool = False, after_message_id: int | None = None
     ) -> bool:
-        if channel_id != self.cog.config.bot_channel_id:
-            logger.info("Skipped queue panel operation outside allowed channel %s", channel_id)
-            return False
         channel = self.cog.bot.get_channel(channel_id)
         if not isinstance(channel, discord.TextChannel) or channel.guild is None:
             return False
@@ -280,7 +277,7 @@ class QueueManager:
 
         # Keep the known panel usable until the replacement is posted and tracked.
         msg = await send_to_allowed_channel(
-            channel, self.cog.config.bot_channel_id, embed=embed, view=view
+            channel, channel_id, embed=embed, view=view
         )
         if msg is None:
             return False

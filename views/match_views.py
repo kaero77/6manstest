@@ -18,7 +18,7 @@ class MatchView(discord.ui.View):
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         match = self.cog.channels.get_match(self.match_id)
-        if (match and match.lobby_channel_id == self.cog.config.bot_channel_id
+        if (match and interaction.guild and self.cog.guild_store.is_scrim_channel(interaction.guild.id, match.lobby_channel_id)
                 and match.text_channel_id and interaction.channel_id == match.text_channel_id):
             return True
         await interaction.response.send_message("This match control is no longer available here.", ephemeral=True)
@@ -289,7 +289,7 @@ def register_persistent_views(bot, cog) -> None:
     # Queue panels are restored by QueueManager.restore_all_panels() in on_ready
     for gid in cog.guild_store.all_guild_ids():
         for ch_id in cog.guild_store.get_ping_buttons(gid):
-            if ch_id == cog.config.bot_channel_id:
+            if cog.guild_store.is_scrim_channel(gid, ch_id):
                 bot.add_view(QueuePingView(cog, ch_id))
     for match in cog.channels.all_active_matches():
         if match.state == MatchState.VOTING:
