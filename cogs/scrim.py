@@ -1,5 +1,7 @@
 import asyncio
+import logging
 import random
+from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -26,7 +28,7 @@ from models.ranks import (
     prev_rank,
     rank_choices,
 )
-from models.seasons import season_values
+from models.seasons import current_season_key, season_values
 from services.embeds import (
     build_match_results_embeds,
     draft_embed,
@@ -87,6 +89,7 @@ class ScrimCog(commands.Cog):
         self.guild_store = guild_store
         self.rank_roles_store = rank_roles_store or RankRolesStore(Path("data/rank_roles.json"))
         self.channels = ChannelQueueManager(max_size=config.queue_size)
+        self._opening: set[int] = set()
         self._timeout_tasks: dict[str, asyncio.Task] = {}
         self.queue_manager: QueueManager | None = None
         self.match_history = MatchHistoryStore()
@@ -193,15 +196,53 @@ class ScrimCog(commands.Cog):
         match.private_match_name = code
         match.private_match_password = code
         category = resolve_category(guild, channel, self.guild_store.get_scrim_category(guild.id))
-        text_ch, lobby_vc = await create_lobby_channels(guild, match, category)
-        match.text_channel_id = text_ch.id
-        match.lobby_voice_id = lobby_vc.id
-        self.channels.store_match(match)
-        self._sync_voice_ready(guild, match)
+        async with AsyncExitStack() as rollback:
+            text_ch, lobby_vc = await create_lobby_channels(guild, match, category, rollback)
+            match.text_channel_id = text_ch.id
+            match.lobby_voice_id = lobby_vc.id
+            self._sync_voice_ready(guild, match)
+            await text_ch.send(embed=lobby_ready_embed(match), view=self._lobby_view(match))
+            await self._maybe_start_team_selection(guild, match)
+            if match.state == MatchState.LOBBY_WAIT:
+                self._timeout_tasks[match.match_id] = asyncio.create_task(self._lobby_timeout(match.match_id))
 
-        await text_ch.send(embed=lobby_ready_embed(match), view=self._lobby_view(match))
-        await self._maybe_start_team_selection(guild, match)
-        self._timeout_tasks[match.match_id] = asyncio.create_task(self._lobby_timeout(match.match_id))
+            # Transfer ownership without yielding between queue removal and registration.
+            self.channels.pop_all_players(channel.id)
+            self.channels.store_match(match)
+            rollback.pop_all()
+
+    async def _reject_opening(self, interaction: discord.Interaction, channel_id: int | None) -> bool:
+        if channel_id not in self._opening:
+            return False
+        await interaction.response.send_message("Lobby setup is in progress. Try again shortly.", ephemeral=True)
+        return True
+
+    async def _open_queue(
+        self, interaction: discord.Interaction, channel: discord.TextChannel, announcement: str | None = None
+    ) -> None:
+        players = self.channels.get_queue(channel.id).list_players()
+        self._opening.add(channel.id)
+        try:
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            if announcement:
+                try:
+                    await channel.send(announcement)
+                except discord.HTTPException:
+                    logging.exception("Could not announce the final join in %s", channel.id)
+            await self._begin_lobby(channel, players)
+            message = f"Started a match with {len(players)} players."
+        except discord.HTTPException:
+            logging.exception("Lobby setup failed for queue %s", channel.id)
+            message = "Lobby setup failed. Players are still queued. A queued player can press Join to retry."
+            try:
+                await channel.send(message)
+            except discord.HTTPException:
+                logging.exception("Failed to notify queue %s", channel.id)
+        finally:
+            self._opening.discard(channel.id)
+        await self._refresh_panel(channel.id)
+        if interaction.response.is_done():
+            await interaction.followup.send(message, ephemeral=True)
 
     async def _lobby_timeout(self, match_id: str) -> None:
         await asyncio.sleep(300)
@@ -489,6 +530,12 @@ class ScrimCog(commands.Cog):
             await interaction.response.send_message("You need a rank before joining the queue.", ephemeral=True)
             return
 
+        if await self._reject_opening(interaction, channel_id):
+            return
+        queue = self.channels.get_queue(channel_id)
+        if queue.is_full() and queue.contains(player.user_id):
+            await self._open_queue(interaction, channel)
+            return
         ok, msg = self.channels.join(channel_id, player)
         if not ok:
             await interaction.response.send_message(msg, ephemeral=True)
@@ -496,23 +543,18 @@ class ScrimCog(commands.Cog):
 
         role_id = self.guild_store.get_rank_role(channel.guild.id, player.rank)
         rank_ping = f"<@&{role_id}>" if role_id else f"Rank {player.rank.value}"
-        queue = self.channels.get_queue(channel_id)
-        await channel.send(f"<@{player.user_id}> joined the queue as Rank {player.rank.value}. {rank_ping}, queue is open.")
-
+        announcement = f"<@{player.user_id}> joined the queue as Rank {player.rank.value}. {rank_ping}"
         if queue.is_full():
-            players = self.channels.pop_match(channel_id)
-            await interaction.response.send_message("Queue full. Opening lobby now.", ephemeral=True)
-            if self.queue_manager:
-                await self.queue_manager.refresh_panel(channel_id)
-            if players:
-                await self._begin_lobby(channel, players)
+            await self._open_queue(interaction, channel, announcement + ", queue is full.")
             return
 
         await interaction.response.send_message(f"Joined queue ({len(queue)}/{queue.max_size}).", ephemeral=True)
-        if self.queue_manager:
-            await self.queue_manager.refresh_panel(channel_id)
+        await channel.send(announcement + ", queue is open.")
+        await self._refresh_panel(channel_id)
 
     async def handle_queue_leave(self, interaction: discord.Interaction, channel_id: int) -> None:
+        if await self._reject_opening(interaction, channel_id):
+            return
         removed = self.channels.leave(channel_id, interaction.user.id)
         if removed is None:
             await interaction.response.send_message("You are not in this queue.", ephemeral=True)
@@ -906,12 +948,18 @@ class ScrimCog(commands.Cog):
                     self.store.set_mmr(uid, profile.effective_mmr + inverse_delta)
                     profile.games_played = max(0, profile.games_played - 1)
                     profile.career_games = max(0, profile.career_games - 1)
+                    if profile.season_key == current_season_key():
+                        profile.season_games = max(0, profile.season_games - 1)
                     if p["won"]:
                         profile.wins = max(0, profile.wins - 1)
                         profile.career_wins = max(0, profile.career_wins - 1)
+                        if profile.season_key == current_season_key():
+                            profile.season_wins = max(0, profile.season_wins - 1)
                     else:
                         profile.losses = max(0, profile.losses - 1)
                         profile.career_losses = max(0, profile.career_losses - 1)
+                        if profile.season_key == current_season_key():
+                            profile.season_losses = max(0, profile.season_losses - 1)
                     if profile.rank not in {Rank.S, Rank.X}:
                         profile.rank = mmr_to_rank(profile.effective_mmr) if profile.rank else None
 
@@ -941,6 +989,8 @@ class ScrimCog(commands.Cog):
 
     @app_commands.command(name="leave", description="Leave the scrim queue")
     async def leave(self, interaction: discord.Interaction) -> None:
+        if await self._reject_opening(interaction, self.channels.user_queued_channel(interaction.user.id)):
+            return
         result = self.channels.leave_any(interaction.user.id)
         if result is None:
             await interaction.response.send_message("You are not in any queue.", ephemeral=True)
@@ -961,6 +1011,8 @@ class ScrimCog(commands.Cog):
     @app_commands.command(name="clearqueue", description="Clear the queue in this channel (admin)")
     @app_commands.default_permissions(manage_guild=True)
     async def clear_queue(self, interaction: discord.Interaction) -> None:
+        if await self._reject_opening(interaction, interaction.channel_id):
+            return
         count = self.channels.clear(interaction.channel_id)
         await interaction.response.send_message(f"Cleared {count} player(s).", ephemeral=True)
         await self._refresh_panel(interaction.channel_id)
@@ -1014,13 +1066,13 @@ class ScrimCog(commands.Cog):
     async def force_start(self, interaction: discord.Interaction) -> None:
         if not isinstance(interaction.channel, discord.TextChannel):
             return
-        players = self.channels.pop_all_players(interaction.channel_id)
+        if await self._reject_opening(interaction, interaction.channel_id):
+            return
+        players = self.channels.get_queue(interaction.channel_id).list_players()
         if len(players) < 2 or len(players) % 2 != 0:
             await interaction.response.send_message("Need an even number of players, minimum 2.", ephemeral=True)
             return
-        await interaction.response.send_message(f"Starting match with {len(players)} players.", ephemeral=True)
-        await self._refresh_panel(interaction.channel_id)
-        await self._begin_lobby(interaction.channel, players)
+        await self._open_queue(interaction, interaction.channel)
 
     @app_commands.command(name="setrank", description="Set a player's rank (admin)")
     @app_commands.choices(rank=[app_commands.Choice(name=r[0], value=r[1]) for r in rank_choices()])
@@ -1109,6 +1161,8 @@ class ScrimCog(commands.Cog):
     @setup.command(name="removescrimchannel", description="Disable 6-man queues in this channel")
     @app_commands.default_permissions(manage_guild=True)
     async def remove_scrim_channel(self, interaction: discord.Interaction) -> None:
+        if await self._reject_opening(interaction, interaction.channel_id):
+            return
         self.guild_store.remove_scrim_channel(interaction.guild.id, interaction.channel_id)
         self.channels.clear(interaction.channel_id)
         await interaction.response.send_message("This channel is no longer enabled for 6-mans.", ephemeral=True)
