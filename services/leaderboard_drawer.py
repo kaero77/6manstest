@@ -4,8 +4,6 @@ Pure Pillow rendering run via asyncio.to_thread() to avoid blocking.
 """
 
 import io
-import math
-from typing import Optional
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -26,16 +24,14 @@ GREEN       = (0x57, 0xF2, 0x87)
 RED         = (0xED, 0x42, 0x45)
 
 RANK_ACCENT = {1: GOLD, 2: SILVER, 3: BRONZE}
-RANK_STAR   = {1: GOLD, 2: SILVER, 3: (0xCD, 0x7F, 0x32)}
 
 # ── Layout ────────────────────────────────────────────────────────
-W           = 880
-ROW_H       = 68
-HEADER_H    = 90
-PAD         = 24
-PFP_SIZE    = 44
-ACCENT_W    = 6
-STAR_SIZE   = 18
+W           = 800
+ROW_H       = 56
+HEADER_H    = 66
+PAD         = 20
+PFP_SIZE    = 38
+ACCENT_W    = 8
 
 # ── Fonts ─────────────────────────────────────────────────────────
 _FONT_CACHE = None
@@ -52,12 +48,12 @@ def _fonts():
     reg = bold = title = small = None
     for rp, bp in paths:
         try:
-            reg = ImageFont.truetype(rp, 16)
-            bold = ImageFont.truetype(bp, 16)
-            title = ImageFont.truetype(bp, 21)
-            small = ImageFont.truetype(rp, 13)
+            reg = ImageFont.truetype(rp, 21)
+            bold = ImageFont.truetype(bp, 23)
+            title = ImageFont.truetype(bp, 27)
+            small = ImageFont.truetype(rp, 18)
             break
-        except (OSError, IOError):
+        except OSError:
             continue
     if reg is None:
         fb = ImageFont.load_default()
@@ -100,16 +96,6 @@ def _default_avatar(size: int) -> Image.Image:
     return im
 
 
-def _star(draw: ImageDraw.Draw, cx: int, cy: int, r: int, fill):
-    pts = []
-    for i in range(5):
-        a = math.radians(-90 + i * 72)
-        pts.append((cx + r * math.cos(a), cy + r * math.sin(a)))
-        a = math.radians(-90 + i * 72 + 36)
-        pts.append((cx + r * 0.4 * math.cos(a), cy + r * 0.4 * math.sin(a)))
-    draw.polygon(pts, fill=fill)
-
-
 def _arrow(draw: ImageDraw.Draw, x: int, y: int, sz: int, up: bool, fill):
     if up:
         draw.polygon([(x, y + sz), (x + sz, y + sz), (x + sz // 2, y)], fill=fill)
@@ -118,9 +104,11 @@ def _arrow(draw: ImageDraw.Draw, x: int, y: int, sz: int, up: bool, fill):
 
 
 def _clamped_text(draw, font, text: str, max_w: int) -> str:
-    while text and draw.textlength(text, font=font) > max_w:
+    if draw.textlength(text, font=font) <= max_w:
+        return text
+    while text and draw.textlength(text + "…", font=font) > max_w:
         text = text[:-1]
-    return text
+    return text + "…" if text else ""
 
 
 # ── Public renderer ───────────────────────────────────────────────
@@ -150,15 +138,14 @@ def render(players: list[dict]) -> bytes:
     draw = ImageDraw.Draw(img)
 
     # ── Header ────────────────────────────────────────────────
-    draw.rounded_rectangle((0, 0, W - 1, HEADER_H - 1), radius=0, fill=HEADER_BG)
+    draw.rounded_rectangle((0, 0, W - 1, HEADER_H - 1), radius=14, fill=HEADER_BG)
     label = f"SSA 6 MANS  —  RANK {players[0]['rank_label']}" if n else "SSA 6 MANS"
-    tw = draw.textlength(label, font=title_f)
-    draw.text(((W - tw) / 2, 22), label, fill=WHITE, font=title_f)
-    draw.text(((W - tw) / 2, 54), "LEADERBOARD", fill=MUTED, font=small)
+    draw.text((PAD, 10), label, fill=WHITE, font=title_f)
+    draw.text((W - PAD - draw.textlength("LEADERBOARD", font=small), 20), "LEADERBOARD", fill=MUTED, font=small)
 
     # ── Empty state ───────────────────────────────────────────
     if n == 0:
-        draw.text((W // 2 - 80, HEADER_H + ROW_H // 2 - 8), "No players yet.", fill=MUTED, font=bold)
+        draw.text((PAD, HEADER_H + ROW_H // 2 - 12), "No players yet.", fill=MUTED, font=bold)
         buf = io.BytesIO()
         img.save(buf, format="PNG", optimize=True)
         return buf.getvalue()
@@ -171,7 +158,7 @@ def render(players: list[dict]) -> bytes:
         ym = y0 + ROW_H // 2
 
         # Row card
-        draw.rounded_rectangle((6, y0 + 2, W - 6, y0 + ROW_H - 2), radius=8, fill=ROW_BG)
+        draw.rounded_rectangle((6, y0 + 2, W - 6, y0 + ROW_H - 2), radius=10, fill=ROW_BG)
 
         # Left accent bar
         draw.rounded_rectangle(
@@ -187,17 +174,17 @@ def render(players: list[dict]) -> bytes:
         # ── Rank number ───────────────────────────────────────
         rtext = f"#{rank}"
         rw = draw.textlength(rtext, font=bold)
-        rx = PAD + 16
-        draw.text((rx, ym - 9), rtext, fill=accent, font=bold)
+        rx = PAD + 20
+        draw.text((rx, ym - 13), rtext, fill=accent, font=bold)
 
         # ── Avatar ────────────────────────────────────────────
-        ax = rx + rw + 10
+        ax = int(rx + rw + 10)
         av = p.get("avatar")
         if av and isinstance(av, Image.Image):
             try:
                 cropped = _circle_crop(av, PFP_SIZE)
                 img.paste(cropped, (ax, ym - PFP_SIZE // 2), cropped)
-            except Exception:
+            except (OSError, TypeError, ValueError):
                 fallback = _default_avatar(PFP_SIZE)
                 img.paste(fallback, (ax, ym - PFP_SIZE // 2), fallback)
         else:
@@ -208,16 +195,19 @@ def render(players: list[dict]) -> bytes:
         nx = ax + PFP_SIZE + 12
         max_name_w = W - nx - 260
         name = _clamped_text(draw, bold, p.get("username", "Unknown"), max_name_w)
-        draw.text((nx, ym - 9), name, fill=accent if rank <= 3 else WHITE, font=bold)
+        draw.text((nx, ym - 13), name, fill=WHITE, font=bold)
 
-        # ── Top-3 star ────────────────────────────────────────
-        if rank <= 3:
-            _star(draw, nx + draw.textlength(name, font=bold) + 10, ym - 9 + STAR_SIZE // 2,
-                  STAR_SIZE // 2, RANK_STAR[rank])
+        # Keep the rank badge beside the name, as in the in-game standings UI.
+        badge_x = nx + draw.textlength(name, font=bold) + 9
+        badge = str(p.get("rank_label", "?")).upper()
+        badge_w = draw.textlength(badge, font=small) + 14
+        if badge_x + badge_w < W - 250:
+            draw.rounded_rectangle((badge_x, ym - 12, badge_x + badge_w, ym + 12), radius=7, fill=HEADER_BG)
+            draw.text((badge_x + 7, ym - 9), badge, fill=accent, font=small)
 
         # ── Right side: MMR + W/L ──────────────────────────────
         mmr_t = str(p.get("mmr", 0))
-        wl_t = f"{p.get('wins', 0)}W  {p.get('losses', 0)}L"
+        wl_t = f"({p.get('wins', 0)}-{p.get('losses', 0)})"
 
         mmr_w = draw.textlength(mmr_t, font=bold)
         wl_w = draw.textlength(wl_t, font=small)
@@ -225,8 +215,8 @@ def render(players: list[dict]) -> bytes:
         x_mmr = W - PAD - mmr_w
         x_wl = x_mmr - 20 - wl_w
 
-        draw.text((x_wl, ym - 9), wl_t, fill=GRAY, font=small)
-        draw.text((x_mmr, ym - 9), mmr_t, fill=WHITE, font=bold)
+        draw.text((x_wl, ym - 12), wl_t, fill=GRAY, font=reg)
+        draw.text((x_mmr, ym - 13), mmr_t, fill=WHITE, font=bold)
 
         # ── Streak badge ──────────────────────────────────────
         streak = p.get("streak", 0)
@@ -236,11 +226,6 @@ def render(players: list[dict]) -> bytes:
             xs = x_wl - 20 - sw
             sc = GREEN if streak > 0 else RED
             draw.text((xs, ym - 9), st, fill=sc, font=small)
-
-        # ── Leaderboard position number (Muted) ──────────────
-        pos_text = f"{rank}/{n}"
-        pw = draw.textlength(pos_text, font=small)
-        draw.text((W - PAD - pw, y0 + 4), pos_text, fill=MUTED, font=small)
 
     buf = io.BytesIO()
     img.save(buf, format="PNG", optimize=True)

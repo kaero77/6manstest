@@ -10,6 +10,16 @@ FOOTER_TEXT = "Made by kayvee | SSA 6 Mans"
 COLOR_BLURPLE = 0x5865F2
 COLOR_CHARCOAL = 0x2B2D31
 COLOR_CRIMSON = 0xED4245
+COLOR_ORANGE = 0xF39C12
+RANK_COLORS = {
+    "E": 0x5865F2,
+    "D": 0x3498DB,
+    "C": 0x57F287,
+    "B": 0xFEE75C,
+    "A": 0xED4245,
+    "S": 0xEB459E,
+    "X": 0x9B59B6,
+}
 
 
 def _winrate(profile: PlayerProfile) -> float:
@@ -181,9 +191,9 @@ def rank_card_embed(
     status: PromotionStatus,
 ) -> discord.Embed:
     embed = discord.Embed(
-        title=f"{user.display_name} — Rank {profile.rank.value}",
-        description=status.reason,
-        color=COLOR_BLURPLE,
+        title=f"{user.display_name} · Rank {profile.rank.value}",
+        description=status.reason or "Competitive player profile",
+        color=RANK_COLORS.get(profile.rank.value, COLOR_BLURPLE),
     )
     embed.set_thumbnail(url=user.display_avatar.url)
     embed.add_field(name="📈 MMR", value=f"**{profile.effective_mmr}**", inline=True)
@@ -227,21 +237,22 @@ def build_match_results_embeds(
             after = profile.effective_mmr
             delta = after - before
             direction = f"+{delta}" if delta >= 0 else str(delta)
+            rank = profile.rank.value if profile.rank else "?"
             lines.append(
-                f"<@{player.user_id}> — Rank {profile.rank.value if profile.rank else '?'} — "
-                f"**{after} MMR** ({direction}) — {profile.wins}W/{profile.losses}L"
+                f"<@{player.user_id}>  ·  Rank {rank}  ·  **{after} MMR** ({direction})  ·  "
+                f"**{profile.wins}W–{profile.losses}L**"
             )
         return "\n".join(lines) or f"No {label.lower()} players."
 
     embed = discord.Embed(
-        title=f"🏁 Match Results — Scrim #{match.match_number}",
+        title=f"🏁 Series Complete · Scrim #{match.match_number}",
         description=(
-            f"{winner_emoji} **{winner.value.title()} Team** wins the series "
-            f"**{match.orange_score}–{match.blue_score}**! 📈 All player updates shown below."
+            f"{winner_emoji} **{winner.value.title()} wins the series**  ·  "
+            f"**{match.orange_score}–{match.blue_score}**"
         ),
-        color=COLOR_BLURPLE,
+        color=COLOR_ORANGE if winner == TeamSide.ORANGE else COLOR_BLURPLE,
     )
-    embed.add_field(name=f"🏆 Winners ({winner.value.title()})", value=rows(winners, "Winners"), inline=False)
-    embed.add_field(name=f"Losers ({loser_label})", value=rows(losers, "Losers"), inline=False)
+    embed.add_field(name=f"🏆 Winners · {winner.value.title()}", value=rows(winners, "Winners"), inline=False)
+    embed.add_field(name=f"📊 Other team · {loser_label}", value=rows(losers, "Losers"), inline=False)
     embed.set_footer(text=f"{FOOTER_TEXT}  |  Match ID: {match.match_id}  |  MMR changes: 7–13 based on team strength")
     return [embed]
