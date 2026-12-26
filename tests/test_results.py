@@ -2,13 +2,15 @@ import asyncio
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from models.player_store import PlayerStore
-from models.match_history import MatchHistoryStore
 from unittest.mock import AsyncMock, MagicMock
+
 import discord
+
 from cogs.scrim import ScrimCog
 from models.channel_manager import ChannelQueueManager
 from models.match import ActiveMatch, MatchState, TeamSide
+from models.match_history import MatchHistoryStore
+from models.player_store import PlayerStore
 from models.queue import QueuedPlayer
 from models.ranks import Rank
 from views.match_views import WinnerVoteView
@@ -18,14 +20,19 @@ class Results(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.cog = object.__new__(ScrimCog)
         self.cog.channels = ChannelQueueManager()
+        self.cog.config = MagicMock(bot_channel_id=10)
         self.m = ActiveMatch("game", 10, [QueuedPlayer(i, str(i), Rank.A) for i in range(6)])
         self.m.state = MatchState.VOTING
         self.cog.channels.store_match(self.m)
         self.cog._finalize_match_winner = AsyncMock()
+        self.cog.queue_manager = MagicMock()
+        self.cog.queue_manager.record_moderation_action = MagicMock()
+        self.cog.queue_manager.refresh_panel = AsyncMock(return_value=False)
         self.i = MagicMock()
         self.i.channel = MagicMock(spec=discord.TextChannel)
         self.i.response.edit_message = AsyncMock()
         self.i.response.send_message = AsyncMock()
+        self.i.followup.send = AsyncMock()
         self.i.guild.get_channel.return_value.send = AsyncMock()
 
     async def test_dispute(self):
@@ -42,6 +49,9 @@ class Results(unittest.IsolatedAsyncioTestCase):
 
     async def test_duplicate_result(self):
         self.m.winner_votes = dict.fromkeys(range(3), TeamSide.BLUE)
+        self.m.orange_score = 2
+        self.m.blue_score = 2
+        self.m.game_winners = [TeamSide.ORANGE, TeamSide.BLUE, TeamSide.ORANGE, TeamSide.BLUE]
         self.i.user.id = 3
         async def delay(**kwargs):
             await asyncio.sleep(0)
@@ -59,6 +69,9 @@ class Results(unittest.IsolatedAsyncioTestCase):
         del self.cog._finalize_match_winner
         self.cog._timeout_tasks = {}
         self.cog.queue_manager = None
+        self.cog.queue_manager = MagicMock()
+        self.cog.queue_manager.record_moderation_action = MagicMock()
+        self.cog.queue_manager.refresh_panel = AsyncMock(return_value=False)
         root = Path(self.enterContext(TemporaryDirectory()))
         self.cog.store = PlayerStore(root / "players.json")
         self.cog.match_history = MatchHistoryStore(root / "matches.json")
@@ -261,7 +274,7 @@ class Results(unittest.IsolatedAsyncioTestCase):
     async def test_journal_error_prevents_first_award(self):
         from unittest.mock import patch
         self.prepare_game()
-        with patch("models.match_history.os.replace", side_effect=OSError("full")), self.assertLogs(level="ERROR"):
+        with patch("models.match_history.write_json_atomic", side_effect=OSError("full")), self.assertLogs(level="ERROR"):
             await self.cog._finalize_match_winner(self.i.guild, self.m, TeamSide.BLUE)
         self.assertTrue(all(self.cog.store.get(i).career_games == 0 for i in range(6)))
         self.assertFalse(self.cog.match_history.pending_results())

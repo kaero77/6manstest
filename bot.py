@@ -3,21 +3,38 @@ import logging
 from pathlib import Path
 
 import discord
+from discord import app_commands
 from discord.ext import commands
 
-from leaderboard import LeaderboardCog
 from cogs.scrim import ScrimCog
 from config import load_config
+from leaderboard import LeaderboardCog
 from models.guild_store import GuildStore
 from models.player_store import PlayerStore
 from models.rank_roles_store import RankRolesStore
 from ping_panel import PingPanelCog, QueuePingView
 from queue_manager import QueueManager
+from services.process_lock import ProcessLock
 from system_control import SystemControlCog
 from views import register_persistent_views
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("scrim-bot")
+
+
+class ChannelRestrictedCommandTree(app_commands.CommandTree):
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        allowed_channel_id = self.client.config.bot_channel_id
+        if interaction.channel_id == allowed_channel_id:
+            return True
+        if not interaction.response.is_done():
+            if interaction.type == discord.InteractionType.autocomplete:
+                await interaction.response.autocomplete([])
+            else:
+                await interaction.response.send_message(
+                    f"This bot is restricted to <#{allowed_channel_id}>.", ephemeral=True
+                )
+        return False
 
 
 class ScrimBot(commands.Bot):
@@ -26,7 +43,7 @@ class ScrimBot(commands.Bot):
         intents.members = True
         intents.guilds = True
         intents.voice_states = True
-        super().__init__(command_prefix="!", intents=intents)
+        super().__init__(command_prefix="!", intents=intents, tree_cls=ChannelRestrictedCommandTree)
         self.config = load_config()
         self.store = PlayerStore(Path("data/players.json"))
         self.guild_store = GuildStore(Path("data/guilds.json"))
@@ -44,6 +61,7 @@ class ScrimBot(commands.Bot):
 
         self.queue_manager = QueueManager(self.scrim_cog)
         self.scrim_cog.queue_manager = self.queue_manager
+        self.scrim_cog.prepare_startup_recovery()
 
         register_persistent_views(self, self.scrim_cog)
 
@@ -83,12 +101,17 @@ class ScrimBot(commands.Bot):
 
         for gid in self.guild_store.all_guild_ids():
             for ch_id in self.guild_store.get_ping_buttons(gid):
-                self.add_view(QueuePingView(self.scrim_cog, ch_id))
+                if ch_id == self.config.bot_channel_id:
+                    self.add_view(QueuePingView(self.scrim_cog, ch_id))
 
         if self.queue_manager is not None:
+            await self.scrim_cog.recover_interrupted_matches()
+            self.scrim_cog.restore_persisted_queues()
             await self.queue_manager.restore_all_panels()
 
     async def on_guild_join(self, guild: discord.Guild) -> None:
+        if self.scrim_cog is not None:
+            await self.scrim_cog.recover_interrupted_matches(guild.id)
         try:
             self.tree.copy_global_to(guild=guild)
             synced = await self.tree.sync(guild=guild)
@@ -98,9 +121,14 @@ class ScrimBot(commands.Bot):
 
 
 async def main() -> None:
-    bot = ScrimBot()
-    async with bot:
-        await bot.start(bot.config.token)
+    lock = ProcessLock(Path("data/bot.lock"))
+    lock.acquire()
+    try:
+        bot = ScrimBot()
+        async with bot:
+            await bot.start(bot.config.token)
+    finally:
+        lock.release()
 
 
 if __name__ == "__main__":

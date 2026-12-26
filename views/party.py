@@ -1,4 +1,5 @@
 import logging
+import sqlite3
 import time
 
 import discord
@@ -59,6 +60,14 @@ class PartyInvite(discord.ui.View):
             error = "Everyone needs a rank and access to this queue."
         else:
             error = self.cog.channels.join_party(cid, players)
+        if not error and self.cog.queue_manager:
+            try:
+                self.cog.queue_manager.save_queue_roster(cid, self.cog.channels.get_queue(cid).list_players())
+            except sqlite3.Error:
+                logging.exception("Could not persist party queue in %s", cid)
+                for player in players:
+                    self.cog.channels.leave(cid, player.user_id)
+                error = "Queue storage is unavailable. Your party was not queued; please try again shortly."
         if error:
             await interaction.response.edit_message(content=error, view=None)
             return

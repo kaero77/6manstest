@@ -3,6 +3,7 @@ from typing import TYPE_CHECKING
 import discord
 
 from services.embeds import FOOTER_TEXT
+from services.channel_policy import ChannelRestrictedViewMixin
 
 if TYPE_CHECKING:
     from cogs.scrim import ScrimCog
@@ -38,11 +39,12 @@ def build_queue_embed(channel_id: int, queue_size: int, players: list, active_ma
     return embed
 
 
-class QueuePanelView(discord.ui.View):
+class QueuePanelView(ChannelRestrictedViewMixin, discord.ui.View):
     def __init__(self, cog: "ScrimCog", channel_id: int) -> None:
         super().__init__(timeout=None)
         self.cog = cog
         self.channel_id = channel_id
+        self.allowed_channel_id = cog.config.bot_channel_id
 
         join_btn = discord.ui.Button(
             label="Join Queue",

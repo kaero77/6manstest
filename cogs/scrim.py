@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import random
+import sqlite3
 from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -10,17 +11,17 @@ from discord import app_commands
 from discord.ext import commands
 
 from config import Config
+from models.achievements import unlocked_achievements
 from models.channel_manager import ChannelQueueManager
 from models.guild_store import GuildStore
 from models.match import ActiveMatch, MatchState, TeamSide
-from models.matchmaker import party_fits
 from models.match_history import MatchHistoryStore, MatchResult, PendingResult
-from models.player_store import PlayerStore
-from models.rank_roles_store import RankRolesStore
-from models.achievements import unlocked_achievements
+from models.matchmaker import party_fits
 from models.mmr import calculate_mmr_delta, team_average_mmr
+from models.player_store import PlayerStore
 from models.promotion import check_promotion_status, leaderboard_position
 from models.queue import QueuedPlayer
+from models.rank_roles_store import RankRolesStore
 from models.ranks import (
     RANK_RULES_TEXT,
     Rank,
@@ -30,6 +31,7 @@ from models.ranks import (
     rank_choices,
 )
 from models.seasons import current_season_key, season_values
+from services.channel_policy import send_to_allowed_channel
 from services.embeds import (
     build_match_results_embeds,
     draft_embed,
@@ -47,11 +49,9 @@ from services.scrim_channels import (
     resolve_category,
     sanitize_channel_name,
 )
+from services.setup_validation import validate_guild_setup
 from services.team_formation import (
-    apply_balanced_teams,
     draft_pick,
-    randomize_teams,
-    start_captain_draft,
 )
 from services.voice import move_team_to_voice
 from views.match_views import (
@@ -59,10 +59,11 @@ from views.match_views import (
     LobbyReadyView,
     WinnerVoteView,
 )
-from views.queue_panel import QueuePanelView
 
 if TYPE_CHECKING:
     from queue_manager import QueueManager
+
+logger = logging.getLogger(__name__)
 
 
 def is_owner_or_admin(interaction: discord.Interaction) -> bool:
@@ -96,7 +97,81 @@ class ScrimCog(commands.Cog):
         self.match_history = MatchHistoryStore()
         for entry in self.match_history.pending_results():
             self.channels.result_locks.update(entry.snapshots)
-            logging.warning("Unresolved match %s in guild %s. Use /recoverresult.", entry.match_id, entry.guild_id)
+            logger.warning("Unresolved match %s in guild %s. Use /recoverresult.", entry.match_id, entry.guild_id)
+        self._startup_recovery_ids: set[str] = set()
+
+    def prepare_startup_recovery(self) -> None:
+        if self.queue_manager is not None:
+            self._startup_recovery_ids = {
+                row["match_id"] for row in self.queue_manager.interrupted_matches()
+            }
+
+    def restore_persisted_queues(self) -> None:
+        if self.queue_manager is None:
+            return
+        interrupted_channels = {
+            entry["lobby_channel_id"] for entry in self.queue_manager.interrupted_matches()
+        }
+        for channel_id, players in self.queue_manager.persisted_queue_rosters().items():
+            if channel_id != self.config.bot_channel_id or channel_id in interrupted_channels:
+                self.queue_manager.clear_queue_roster(channel_id)
+                continue
+            valid_players = [player for player in players if self.store.get(player.user_id).rank is not None]
+            if self.channels.restore_queued_players(channel_id, valid_players):
+                if len(valid_players) != len(players):
+                    self.queue_manager.save_queue_roster(channel_id, valid_players)
+            else:
+                self.queue_manager.clear_queue_roster(channel_id)
+
+    async def recover_interrupted_matches(self, guild_id: int | None = None) -> None:
+        """Cancel pre-restart matches and retry cleanup of their tracked channels."""
+        if self.queue_manager is None:
+            return
+        for entry in self.queue_manager.interrupted_matches():
+            match_id = entry["match_id"]
+            if match_id not in self._startup_recovery_ids:
+                continue
+            if guild_id is not None and entry["guild_id"] != guild_id:
+                continue
+            guild = self.bot.get_guild(entry["guild_id"])
+            if guild is None:
+                continue
+
+            cleaned = True
+            for channel_id in entry["channel_ids"]:
+                channel = guild.get_channel(channel_id)
+                if channel is None:
+                    continue
+                try:
+                    await channel.delete(reason=f"Recover interrupted 6-man match {match_id}")
+                except discord.NotFound:
+                    pass
+                except discord.HTTPException:
+                    cleaned = False
+                    logger.exception("Could not clean up restarted match %s channel %s", match_id, channel_id)
+
+            terminal = entry["terminal"] or self.match_history.get_result(match_id) is not None
+            queue_channel = guild.get_channel(entry["lobby_channel_id"])
+            if isinstance(queue_channel, discord.TextChannel) and entry["lobby_channel_id"] == self.config.bot_channel_id:
+                if terminal:
+                    notice = f"Match `{match_id}` had already ended before restart; leftover scrim channels were cleaned up."
+                else:
+                    notice = (
+                        f"Match `{match_id}` was cancelled by a bot restart. No MMR was awarded; "
+                        "players should rejoin the queue."
+                    )
+                try:
+                    await send_to_allowed_channel(queue_channel, self.config.bot_channel_id, notice)
+                except discord.HTTPException:
+                    logger.exception("Could not announce restart recovery for %s", match_id)
+
+            if cleaned:
+                try:
+                    self.queue_manager.clear_queue_roster(entry["lobby_channel_id"])
+                    self.queue_manager.clear_active_match(match_id)
+                    self._startup_recovery_ids.discard(match_id)
+                except sqlite3.Error:
+                    logger.exception("Could not clear restart journal for %s", match_id)
 
     async def _refresh_panel(self, channel_id: int) -> None:
         if self.queue_manager:
@@ -203,20 +278,39 @@ class ScrimCog(commands.Cog):
         match.private_match_name = code
         match.private_match_password = code
         category = resolve_category(guild, channel, self.guild_store.get_scrim_category(guild.id))
-        async with AsyncExitStack() as rollback:
-            text_ch, lobby_vc = await create_lobby_channels(guild, match, category, rollback)
-            match.text_channel_id = text_ch.id
-            match.lobby_voice_id = lobby_vc.id
-            self._sync_voice_ready(guild, match)
-            await text_ch.send(embed=lobby_ready_embed(match), view=self._lobby_view(match))
-            await self._maybe_start_team_selection(guild, match)
-            if match.state == MatchState.LOBBY_WAIT:
-                self._timeout_tasks[match.match_id] = asyncio.create_task(self._lobby_timeout(guild, match.match_id))
+        if self.queue_manager:
+            self.queue_manager.begin_active_match(
+                guild.id, match.match_id, channel.id, [player.user_id for player in players]
+            )
+        try:
+            async with AsyncExitStack() as rollback:
+                text_ch, lobby_vc = await create_lobby_channels(
+                    guild, match, category, rollback, text_channel=channel,
+                    on_channel_created=(
+                        lambda channel_id: self.queue_manager.track_match_channel(match.match_id, channel_id)
+                        if self.queue_manager else None
+                    ),
+                )
+                match.text_channel_id = text_ch.id
+                match.lobby_voice_id = lobby_vc.id
+                self._sync_voice_ready(guild, match)
+                await send_to_allowed_channel(
+                    text_ch, self.config.bot_channel_id, embed=lobby_ready_embed(match), view=self._lobby_view(match)
+                )
+                await self._maybe_start_team_selection(guild, match)
+                if match.state == MatchState.LOBBY_WAIT:
+                    self._timeout_tasks[match.match_id] = asyncio.create_task(self._lobby_timeout(guild, match.match_id))
 
-            # Transfer ownership without yielding between queue removal and registration.
-            self.channels.pop_all_players(channel.id)
-            self.channels.store_match(match)
-            rollback.pop_all()
+                if self.queue_manager:
+                    self.queue_manager.clear_queue_roster(channel.id)
+                # Transfer ownership without yielding between queue removal and registration.
+                self.channels.pop_all_players(channel.id)
+                self.channels.store_match(match)
+                rollback.pop_all()
+        except BaseException:
+            if self.queue_manager:
+                self.queue_manager.clear_active_match(match.match_id)
+            raise
 
     async def _reject_opening(self, interaction: discord.Interaction, channel_id: int | None) -> bool:
         if channel_id not in self._opening:
@@ -233,16 +327,16 @@ class ScrimCog(commands.Cog):
             await interaction.response.defer(ephemeral=True, thinking=True)
             if announcement:
                 try:
-                    await channel.send(announcement)
+                    await send_to_allowed_channel(channel, self.config.bot_channel_id, announcement)
                 except discord.HTTPException:
                     logging.exception("Could not announce the final join in %s", channel.id)
             await self._begin_lobby(channel, players)
             message = f"Started a match with {len(players)} players."
-        except discord.HTTPException:
+        except (discord.HTTPException, sqlite3.Error):
             logging.exception("Lobby setup failed for queue %s", channel.id)
             message = "Lobby setup failed. Players are still queued. A queued player can press Join to retry."
             try:
-                await channel.send(message)
+                await send_to_allowed_channel(channel, self.config.bot_channel_id, message)
             except discord.HTTPException:
                 logging.exception("Failed to notify queue %s", channel.id)
         finally:
@@ -256,7 +350,9 @@ class ScrimCog(commands.Cog):
         queue = guild.get_channel(match.lobby_channel_id)
         if queue:
             try:
-                await queue.send(f"Match {match.match_id} cancelled without MMR changes. {reason}")
+                await send_to_allowed_channel(
+                    queue, self.config.bot_channel_id, f"Match {match.match_id} cancelled without MMR changes. {reason}"
+                )
             except discord.HTTPException:
                 logging.exception("Could not announce cancellation of %s", match.match_id)
 
@@ -280,7 +376,9 @@ class ScrimCog(commands.Cog):
         if missing and text:
             mentions = " ".join(f"<@{uid}>" for uid in missing)
             try:
-                await text.send(f"{mentions} Join <#{match.lobby_voice_id}> within one minute to confirm.")
+                await send_to_allowed_channel(
+                    text, self.config.bot_channel_id, f"{mentions} Join <#{match.lobby_voice_id}> within one minute to confirm."
+                )
             except discord.HTTPException:
                 logging.exception("Failed to remind missing players")
         await asyncio.sleep(max(0, deadline - asyncio.get_running_loop().time()))
@@ -332,7 +430,11 @@ class ScrimCog(commands.Cog):
                 return False
             view = TeamVoteView(self, match.match_id, match=match)
             try:
-                message = await text_ch.send(embed=team_vote_embed(match), view=view)
+                message = await send_to_allowed_channel(
+                    text_ch, self.config.bot_channel_id, embed=team_vote_embed(match), view=view
+                )
+                if message is None:
+                    return False
             except discord.HTTPException:
                 logging.exception("Could not send team selection for %s", match.match_id)
                 return False
@@ -440,12 +542,23 @@ class ScrimCog(commands.Cog):
             return
         try:
             async with AsyncExitStack() as rollback:
-                voice_orange, voice_blue = await create_team_voice_channels(guild, match, category, rollback)
+                voice_orange, voice_blue = await create_team_voice_channels(
+                    guild, match, category, rollback,
+                    on_channel_created=(
+                        lambda channel_id: self.queue_manager.track_match_channel(match.match_id, channel_id)
+                        if self.queue_manager else None
+                    ),
+                )
                 match.voice_orange_id = voice_orange.id
                 match.voice_blue_id = voice_blue.id
-                await text_ch.send(embed=match_ready_embed(match))
+                await send_to_allowed_channel(text_ch, self.config.bot_channel_id, embed=match_ready_embed(match))
                 view = WinnerVoteView(self, match.match_id)
-                await text_ch.send(embed=winner_vote_embed(match, self._votes_required(match)), view=view)
+                await send_to_allowed_channel(
+                    text_ch,
+                    self.config.bot_channel_id,
+                    embed=winner_vote_embed(match, self._votes_required(match)),
+                    view=view,
+                )
                 rollback.pop_all()
         except discord.HTTPException:
             logging.exception("Could not open team channels for %s", match.match_id)
@@ -460,7 +573,9 @@ class ScrimCog(commands.Cog):
 
         if assigned < len(match.players):
             try:
-                await text_ch.send(
+                await send_to_allowed_channel(
+                    text_ch,
+                    self.config.bot_channel_id,
                     f"Some players need to switch voice manually. Orange: <#{voice_orange.id}> "
                     f"Blue: <#{voice_blue.id}>. The lobby will stay open until the match ends.")
             except discord.HTTPException:
@@ -481,12 +596,22 @@ class ScrimCog(commands.Cog):
         self._cancel_timeout(match.match_id)
         match.state = MatchState.FINALIZING
         lobby_id = match.lobby_channel_id
-        await delete_scrim_channels(guild, match)
+        if self.queue_manager:
+            try:
+                self.queue_manager.finish_active_match(match.match_id)
+            except sqlite3.Error:
+                logging.exception("Could not mark cancelled match %s terminal", match.match_id)
+        cleaned = await delete_scrim_channels(guild, match)
+        if cleaned and self.queue_manager:
+            try:
+                self.queue_manager.clear_active_match(match.match_id)
+            except sqlite3.Error:
+                logging.exception("Could not clear cancelled match %s journal", match.match_id)
         self.channels.clear_match(match.match_id)
         match.state = MatchState.DONE
         await self._refresh_panel(lobby_id)
 
-    def _record_result(self, guild, match, winner, pre_profiles):
+    def _record_result(self, guild, match, winner, pre_profiles, *, forced: bool = False):
         """Write through the shared ranking and history stores without yielding."""
         winners = match.team_orange if winner == TeamSide.ORANGE else match.team_blue
         losers = match.team_blue if winner == TeamSide.ORANGE else match.team_orange
@@ -552,6 +677,8 @@ class ScrimCog(commands.Cog):
             orange_score=match.orange_score,
             blue_score=match.blue_score,
             players=player_records,
+            game_winners=[side.value for side in match.game_winners],
+            forced=forced,
         ))
 
         return pre_mmr, promotions, demotions, trials, promoted_ids | demoted_ids
@@ -575,11 +702,11 @@ class ScrimCog(commands.Cog):
 
     async def _report_result_problem(self, guild, match, reason):
         message = f"Match {match.match_id}: {reason}"
-        for cid in (match.text_channel_id, match.lobby_channel_id):
+        for cid in {match.text_channel_id, match.lobby_channel_id}:
             channel = guild.get_channel(cid) if cid else None
             if channel:
                 try:
-                    await channel.send(message)
+                    await send_to_allowed_channel(channel, self.config.bot_channel_id, message)
                 except discord.HTTPException:
                     logging.exception("Could not report result problem in %s", cid)
         return message
@@ -611,7 +738,9 @@ class ScrimCog(commands.Cog):
         match.state = MatchState.FINALIZING
         snapshots = {p.user_id: self.store.snapshot(p.user_id) for p in match.players}
         entry = PendingResult(match.match_id, guild.id, match.lobby_channel_id,
-                              winner.value, snapshots, match.all_channel_ids())
+                              winner.value, snapshots,
+                              [channel_id for channel_id in match.all_channel_ids()
+                               if channel_id != match.lobby_channel_id])
         try:
             self.match_history.begin_result(entry)
         except (OSError, ValueError):
@@ -624,7 +753,7 @@ class ScrimCog(commands.Cog):
         saved = False
         try:
             pre_mmr, promotions, demotions, trials, changed_ranks = self._record_result(
-                guild, match, winner, snapshots)
+                guild, match, winner, snapshots, forced=forced)
             saved = True
         except OSError:
             logging.exception("Saving match %s failed", match.match_id)
@@ -664,7 +793,17 @@ class ScrimCog(commands.Cog):
                     logging.exception("Role sync failed for %s in %s", uid, match.match_id)
                     role_notifications.append(f"Results saved. Staff should check roles for <@{uid}>.")
         finally:
-            await delete_scrim_channels(guild, match)
+            if self.queue_manager:
+                try:
+                    self.queue_manager.finish_active_match(match.match_id)
+                except sqlite3.Error:
+                    logging.exception("Could not mark completed match %s terminal", match.match_id)
+            cleaned = await delete_scrim_channels(guild, match)
+            if cleaned and self.queue_manager:
+                try:
+                    self.queue_manager.clear_active_match(match.match_id)
+                except sqlite3.Error:
+                    logging.exception("Could not clear completed match %s journal", match.match_id)
             self.channels.clear_match(match.match_id)
             match.state = MatchState.DONE
 
@@ -677,10 +816,10 @@ class ScrimCog(commands.Cog):
             return fallback
         try:
             try:
-                await lobby.send(embeds=result_embeds)
+                await send_to_allowed_channel(lobby, self.config.bot_channel_id, embeds=result_embeds)
             except discord.HTTPException:
                 logging.exception("Could not publish result embed for %s", match.match_id)
-                await lobby.send(fallback)
+                await send_to_allowed_channel(lobby, self.config.bot_channel_id, fallback)
                 return fallback
 
             notices = []
@@ -693,7 +832,7 @@ class ScrimCog(commands.Cog):
             if role_notifications:
                 notices.append("\n".join(role_notifications))
             if notices:
-                await lobby.send("\n".join(notices))
+                await send_to_allowed_channel(lobby, self.config.bot_channel_id, "\n".join(notices))
             return f"{summary} Results posted in the queue channel."
         except discord.HTTPException:
             logging.exception("Discord announcement failed after saving %s", match.match_id)
@@ -725,6 +864,13 @@ class ScrimCog(commands.Cog):
         if not ok:
             await interaction.response.send_message(msg, ephemeral=True)
             return
+        if self.queue_manager:
+            try:
+                self.queue_manager.save_queue_roster(channel_id, queue.list_players())
+            except sqlite3.Error:
+                self.channels.leave(channel_id, player.user_id)
+                await interaction.response.send_message("Queue storage is unavailable. Please try again shortly.", ephemeral=True)
+                return
 
         role_id = self.guild_store.get_rank_role(channel.guild.id, player.rank)
         rank_ping = f"<@&{role_id}>" if role_id else f"Rank {player.rank.value}"
@@ -734,12 +880,27 @@ class ScrimCog(commands.Cog):
             return
 
         await interaction.response.send_message(f"Joined queue ({len(queue)}/{queue.max_size}).", ephemeral=True)
-        await channel.send(announcement + ", queue is open.")
+        await send_to_allowed_channel(channel, self.config.bot_channel_id, announcement + ", queue is open.")
         await self._refresh_panel(channel_id)
 
     async def handle_queue_leave(self, interaction: discord.Interaction, channel_id: int) -> None:
         if await self._reject_opening(interaction, channel_id):
             return
+        queue = self.channels.get_queue(channel_id)
+        queued = next((player for player in queue.list_players() if player.user_id == interaction.user.id), None)
+        if queued is None:
+            await interaction.response.send_message("You are not in this queue.", ephemeral=True)
+            return
+        remaining = [
+            player for player in queue.list_players()
+            if player.user_id != queued.user_id and not (queued.party_id is not None and player.party_id == queued.party_id)
+        ]
+        if self.queue_manager:
+            try:
+                self.queue_manager.save_queue_roster(channel_id, remaining)
+            except sqlite3.Error:
+                await interaction.response.send_message("Queue storage is unavailable. You are still queued; please retry.", ephemeral=True)
+                return
         removed = self.channels.leave(channel_id, interaction.user.id)
         if removed is None:
             await interaction.response.send_message("You are not in this queue.", ephemeral=True)
@@ -796,10 +957,53 @@ class ScrimCog(commands.Cog):
     def _votes_required(match):
         return max(len(match.players) // 2 + 1, min(GuildStore.WINNER_VOTES_REQUIRED, len(match.players)))
 
+    def _record_moderation_action(self, guild_id: int, match_id: str, actor_id: int, action: str, reason: str) -> bool:
+        if self.queue_manager is None:
+            logging.error("Moderation action %s for %s has no shared audit store", action, match_id)
+            return False
+        try:
+            self.queue_manager.record_moderation_action(match_id, guild_id, actor_id, action, reason)
+            return True
+        except (sqlite3.Error, ValueError):
+            logging.exception("Could not record moderation action %s for %s", action, match_id)
+            return False
+
+    @app_commands.command(name="matchaudit", description="View the moderation audit for a match (admin)")
+    @app_commands.describe(match_id="Match ID shown in the result or match history")
+    @app_commands.default_permissions(manage_guild=True)
+    async def match_audit(self, interaction: discord.Interaction, match_id: str) -> None:
+        if interaction.guild is None:
+            await interaction.response.send_message("Match audits are only available in a server.", ephemeral=True)
+            return
+        if not is_owner_or_admin(interaction):
+            await interaction.response.send_message("Only admins can view match audit records.", ephemeral=True)
+            return
+        if self.queue_manager is None:
+            await interaction.response.send_message("The shared audit store is unavailable.", ephemeral=True)
+            return
+        try:
+            entries = self.queue_manager.moderation_actions(match_id.strip().lower(), interaction.guild.id)
+        except sqlite3.Error:
+            logging.exception("Could not read moderation audit for %s", match_id)
+            await interaction.response.send_message("Could not read audit records. Check the bot data store.", ephemeral=True)
+            return
+        lines = [
+            f"`{entry['created_at']}` · <@{entry['actor_id']}> · **{entry['action']}** — {entry['reason']}"
+            for entry in entries
+        ]
+        await interaction.response.send_message(
+            "\n".join(lines) if lines else "No moderation actions recorded for this match.", ephemeral=True
+        )
+
     async def handle_dispute(self, interaction, match_id):
         match = self.channels.get_match(match_id)
         if not match or match.state != MatchState.VOTING or interaction.user.id not in match.all_player_ids:
             await interaction.response.send_message("Only participants can dispute an open vote.", ephemeral=True)
+            return
+        if not self._record_moderation_action(
+            interaction.guild.id, match_id, interaction.user.id, "dispute", "Participant requested staff review"
+        ):
+            await interaction.response.send_message("Could not save the audit record. The dispute was not applied; notify staff.", ephemeral=True)
             return
         match.state = MatchState.DISPUTED
         match.disputed_by = interaction.user.id
@@ -811,38 +1015,67 @@ class ScrimCog(commands.Cog):
             logging.exception("Could not close disputed vote %s", match_id)
         lobby = interaction.guild.get_channel(match.lobby_channel_id)
         if lobby:
-            await lobby.send(f"Staff review requested for match {match_id} in <#{match.text_channel_id}>.")
+            await send_to_allowed_channel(
+                lobby,
+                self.config.bot_channel_id,
+                f"Staff review requested for match {match_id} in <#{match.text_channel_id}>.",
+            )
 
     async def handle_winner_vote(self, interaction: discord.Interaction, match_id: str, side: TeamSide) -> None:
         match = self.channels.get_match(match_id)
         if match is None or match.state != MatchState.VOTING:
             await interaction.response.send_message("Voting is not active for this match.", ephemeral=True)
             return
+        if interaction.guild is None or not isinstance(interaction.channel, discord.TextChannel):
+            await interaction.response.send_message("Match voting is only available in the match channel.", ephemeral=True)
+            return
         if interaction.user.id not in match.all_player_ids:
             await interaction.response.send_message("Only players in this match can vote.", ephemeral=True)
             return
-        match.winner_votes[interaction.user.id] = side
-        required = self._votes_required(match)
-        winner = None
-        if match.orange_vote_count() >= required and match.orange_vote_count() > match.blue_vote_count():
-            winner = TeamSide.ORANGE
-        elif match.blue_vote_count() >= required and match.blue_vote_count() > match.orange_vote_count():
-            winner = TeamSide.BLUE
-
-        embed = winner_vote_embed(match, required)
+        async with match.selection_lock:
+            if match.state != MatchState.VOTING:
+                await interaction.response.send_message("Voting is not active for this match.", ephemeral=True)
+                return
+            if match.game_transition:
+                await interaction.response.send_message("The previous game vote is being recorded. Try again in a moment.", ephemeral=True)
+                return
+            match.winner_votes[interaction.user.id] = side
+            required = self._votes_required(match)
+            winner = None
+            if match.orange_vote_count() >= required and match.orange_vote_count() > match.blue_vote_count():
+                winner = TeamSide.ORANGE
+            elif match.blue_vote_count() >= required and match.blue_vote_count() > match.orange_vote_count():
+                winner = TeamSide.BLUE
+            series_winner = None
+            if winner is not None:
+                match.game_transition = True
+                series_winner = match.record_game_winner(winner)
+                match.winner_votes.clear()
+                if series_winner is not None:
+                    match.state = MatchState.FINALIZING
+            embed = winner_vote_embed(match, required)
         if winner is None:
             await interaction.response.edit_message(embed=embed, view=WinnerVoteView(self, match_id))
             await interaction.followup.send(f"Vote set to {side.value.title()}. You can change it until the result is confirmed.", ephemeral=True)
             return
 
-        if interaction.guild is None or not isinstance(interaction.channel, discord.TextChannel):
+        if series_winner is None:
+            try:
+                await interaction.response.edit_message(embed=embed, view=WinnerVoteView(self, match_id))
+                await interaction.followup.send(
+                    f"Game {len(match.game_winners)} confirmed: {winner.value.title()} wins. "
+                    f"Series score is Orange {match.orange_score}–{match.blue_score} Blue.", ephemeral=True
+                )
+            except discord.HTTPException:
+                logging.exception("Could not update game vote for match %s", match_id)
+            finally:
+                match.game_transition = False
             return
-        match.state = MatchState.FINALIZING
         try:
             await interaction.response.edit_message(embed=embed, view=None)
         except discord.HTTPException:
             logging.exception("Could not close result vote %s", match_id)
-        await self._finalize_match_winner(interaction.guild, match, winner)
+        await self._finalize_match_winner(interaction.guild, match, series_winner)
 
     @app_commands.command(name="commands", description="List bot commands available to you")
     async def commands_list(self, interaction: discord.Interaction) -> None:
@@ -857,8 +1090,7 @@ class ScrimCog(commands.Cog):
                 "`/join` / `/leave` - queue controls\n"
                 "`/party` - invite one or two teammates\n"
                 "`/queue` - repost the queue panel\n"
-                "`/rules` - rank and promotion rules\n"
-                "`/autopromo` - promote when you've earned +150 MMR above your rank floor"
+                "`/rules` - rank and promotion rules"
             ),
             inline=False,
         )
@@ -869,7 +1101,9 @@ class ScrimCog(commands.Cog):
                     "`/rankcheck`, `/setrank`, `/assignrlcs`, `/removerank`, `/resetrankcheck`\n"
                     "`/granttrial @player` - start a qualified promotion trial\n"
                     "`/recoverresult` - inspect or reconcile interrupted result writes\n"
-                    "`/clearqueue`, `/forcestart`, `/forceend`, `/fixscrimaccess`\n"
+                    "`/autopromo @player` - manually promote a player\n"
+                    "`/clearqueue`, `/forcestart`, `/forceend`, `/revertmatch`, `/matchaudit`, `/fixscrimaccess`\n"
+                    "`/setup validate` - check bot permissions, channel, roles, and intents\n"
                     "`/setup queuepanel`, `/setup pingbutton`, `/setup rankrole`, `/setup removerankrole`, `/setup list`"
                 ),
                 inline=False,
@@ -1200,9 +1434,12 @@ class ScrimCog(commands.Cog):
         await self._refresh_panel(entry.channel_id)
 
     @app_commands.command(name="revertmatch", description="[ADMIN] Revert a match result and restore pre-match MMR")
-    @app_commands.describe(match_id="Match ID to revert (find it in match results)")
+    @app_commands.describe(
+        match_id="Match ID to revert (find it in match results)",
+        reason="Why this result is being reverted",
+    )
     @app_commands.default_permissions(administrator=True)
-    async def revertmatch(self, interaction: discord.Interaction, match_id: str) -> None:
+    async def revertmatch(self, interaction: discord.Interaction, match_id: str, reason: str | None = None) -> None:
         if not is_owner_or_admin(interaction):
             await interaction.response.send_message("Only admins can revert matches.", ephemeral=True)
             return
@@ -1226,6 +1463,12 @@ class ScrimCog(commands.Cog):
                    self.channels.user_queued_channel(uid) is not None for uid in ids):
                 await interaction.followup.send(
                     "Wait until the affected players are out of queues and active matches.", ephemeral=True)
+                return
+
+            if not self._record_moderation_action(
+                guild.id, match_id, interaction.user.id, "revert", (reason or "Staff reverted match result").strip()
+            ):
+                await interaction.followup.send("Could not save the audit record. Match was not reverted.", ephemeral=True)
                 return
 
             # Prepare every snapshot before writing, with no Discord awaits in between.
@@ -1299,13 +1542,29 @@ class ScrimCog(commands.Cog):
 
     @app_commands.command(name="leave", description="Leave the scrim queue")
     async def leave(self, interaction: discord.Interaction) -> None:
-        if await self._reject_opening(interaction, self.channels.user_queued_channel(interaction.user.id)):
+        queued_channel = self.channels.user_queued_channel(interaction.user.id)
+        if await self._reject_opening(interaction, queued_channel):
             return
-        result = self.channels.leave_any(interaction.user.id)
-        if result is None:
+        if queued_channel is None:
             await interaction.response.send_message("You are not in any queue.", ephemeral=True)
             return
-        channel_id, _ = result
+        channel_id = queued_channel
+        queue = self.channels.get_queue(channel_id)
+        queued = next((player for player in queue.list_players() if player.user_id == interaction.user.id), None)
+        if queued is None:
+            await interaction.response.send_message("You are not in any queue.", ephemeral=True)
+            return
+        if self.queue_manager:
+            remaining = [
+                player for player in queue.list_players()
+                if player.user_id != queued.user_id and not (queued.party_id is not None and player.party_id == queued.party_id)
+            ]
+            try:
+                self.queue_manager.save_queue_roster(channel_id, remaining)
+            except sqlite3.Error:
+                await interaction.response.send_message("Queue storage is unavailable. You are still queued; please retry.", ephemeral=True)
+                return
+        self.channels.leave_any(interaction.user.id)
         queue = self.channels.get_queue(channel_id)
         await interaction.response.send_message(f"Left queue in <#{channel_id}> ({len(queue)}/{queue.max_size} remaining).", ephemeral=True)
         await self._refresh_panel(channel_id)
@@ -1324,6 +1583,12 @@ class ScrimCog(commands.Cog):
     async def clear_queue(self, interaction: discord.Interaction) -> None:
         if await self._reject_opening(interaction, interaction.channel_id):
             return
+        if self.queue_manager:
+            try:
+                self.queue_manager.clear_queue_roster(interaction.channel_id)
+            except sqlite3.Error:
+                await interaction.response.send_message("Queue storage is unavailable. The queue was not cleared.", ephemeral=True)
+                return
         count = self.channels.clear(interaction.channel_id)
         await interaction.response.send_message(f"Cleared {count} player(s).", ephemeral=True)
         await self._refresh_panel(interaction.channel_id)
@@ -1344,6 +1609,7 @@ class ScrimCog(commands.Cog):
         return matches[0], ""
 
     @app_commands.command(name="forceend", description="Force end the active scrim (admin)")
+    @app_commands.describe(reason="Optional reason saved to the moderation audit log")
     @app_commands.choices(action=[
         app_commands.Choice(name="Cancel - no MMR change", value="cancel"),
         app_commands.Choice(name="Orange wins", value="orange"),
@@ -1351,7 +1617,7 @@ class ScrimCog(commands.Cog):
     ])
     @app_commands.default_permissions(manage_guild=True)
     async def force_end(self, interaction: discord.Interaction, action: app_commands.Choice[str],
-                        match_id: str | None = None) -> None:
+                        match_id: str | None = None, reason: str | None = None) -> None:
         if interaction.guild is None:
             return
         match, error = self._staff_target(interaction.channel_id, match_id)
@@ -1373,11 +1639,23 @@ class ScrimCog(commands.Cog):
                 await interaction.followup.send("Teams have not been finalized.", ephemeral=True)
                 return
             if action.value == "cancel":
+                audit_reason = (reason or "Staff cancelled match without MMR changes").strip()
+                if not self._record_moderation_action(
+                    interaction.guild.id, match.match_id, interaction.user.id, "cancel", audit_reason
+                ):
+                    await interaction.followup.send("Could not save the audit record. Match was not cancelled.", ephemeral=True)
+                    return
                 await self._cancel_waiting(interaction.guild, match, "Cancelled by staff.")
                 if interaction.channel_id != match.text_channel_id:
                     await interaction.followup.send(f"Scrim {match.match_id} cancelled.")
                 return
             winner = TeamSide.ORANGE if action.value == "orange" else TeamSide.BLUE
+            audit_reason = (reason or "Staff forced the series result").strip()
+            if not self._record_moderation_action(
+                interaction.guild.id, match.match_id, interaction.user.id, f"force_{action.value}", audit_reason
+            ):
+                await interaction.followup.send("Could not save the audit record. Result was not changed.", ephemeral=True)
+                return
             msg = await self._finalize_match_winner(interaction.guild, match, winner, forced=True)
             if interaction.channel_id != match.text_channel_id:
                 await interaction.followup.send(msg)
@@ -1551,6 +1829,32 @@ class ScrimCog(commands.Cog):
             for ch_id, cfg in sorted(pings.items()):
                 ping_lines.append(f"<#{ch_id}> → <@&{cfg['role_id']}> (cooldown: {cfg['cooldown']}s)")
             embed.add_field(name="Ping Buttons", value="\n".join(ping_lines), inline=False)
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @setup.command(name="validate", description="Check bot permissions, roles, channels, and intents")
+    @app_commands.default_permissions(manage_guild=True)
+    async def setup_validate(self, interaction: discord.Interaction) -> None:
+        if interaction.guild is None:
+            await interaction.response.send_message("Run this check in a server.", ephemeral=True)
+            return
+
+        checks = validate_guild_setup(
+            interaction.guild,
+            interaction.guild.me,
+            self.config,
+            self.guild_store,
+            member_intent=self.bot.intents.members,
+            voice_state_intent=self.bot.intents.voice_states,
+        )
+        embed = discord.Embed(
+            title="6-Mans Setup Preflight",
+            description="Read-only check. Apply the listed fixes, then run `/setup validate` again.",
+            color=discord.Color.green() if all(check.status != "FAIL" for check in checks) else discord.Color.red(),
+        )
+        for check in checks:
+            icon = {"PASS": "✅", "WARN": "⚠️", "FAIL": "❌"}[check.status]
+            embed.add_field(name=f"{icon} {check.label}", value=check.detail[:1024], inline=False)
+        embed.set_footer(text="This check does not change server permissions or bot configuration.")
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     @setup.command(name="pingbutton", description="Set a ping button for this channel")

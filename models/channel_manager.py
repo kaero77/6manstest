@@ -61,6 +61,22 @@ class ChannelQueueManager:
         self._user_channel[player.user_id] = channel_id
         return True, ""
 
+    def restore_queued_players(self, channel_id: int, players: list[QueuedPlayer]) -> bool:
+        if len(players) > self.max_size or len({player.user_id for player in players}) != len(players):
+            return False
+        ids = {player.user_id for player in players}
+        if any(uid in self._user_channel or self.user_in_active_match(uid) for uid in ids):
+            return False
+        queue = self.get_queue(channel_id)
+        if len(queue) > 0:
+            return False
+        for player in players:
+            if not queue.join(player):
+                self.clear(channel_id)
+                return False
+            self._user_channel[player.user_id] = channel_id
+        return True
+
     def join_party(self, channel_id: int, players: list[QueuedPlayer]) -> str | None:
         ids = {p.user_id for p in players}
         if len(ids) != len(players) or len(ids) not in (2, 3):

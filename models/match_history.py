@@ -1,11 +1,10 @@
 """Persistent match result history for MMR revert."""
 
 import json
-import os
-from tempfile import NamedTemporaryFile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Optional
+
+from models.json_storage import write_json_atomic
 
 DATA_PATH = Path("data/match_history.json")
 MAX_HISTORY = 50
@@ -20,23 +19,9 @@ class MatchResult:
     orange_score: int
     blue_score: int
     players: list[dict] = field(default_factory=list)
+    game_winners: list[str] = field(default_factory=list)
+    forced: bool = False
     # players: [{"user_id": int, "pre_mmr": int, "delta": int, "won": bool}]
-
-
-def _write_json(path: Path, value) -> None:
-    """Publish complete JSON files even if the bot stops during a write."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    stream = NamedTemporaryFile(dir=path.parent, prefix=path.name + ".", delete=False)
-    temp = Path(stream.name)
-    try:
-        with stream:
-            stream.write(json.dumps(value, indent=2).encode("utf-8"))
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temp, path)
-    finally:
-        temp.unlink(missing_ok=True)
-
 
 
 @dataclass(frozen=True)
@@ -71,23 +56,32 @@ class MatchHistoryStore:
     def _load(self) -> None:
         # An unreadable journal must never look like an empty set of locks.
         if self.journal_path.exists():
-            rows = json.loads(self.journal_path.read_text(encoding="utf-8"))
+            try:
+                rows = json.loads(self.journal_path.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError) as exc:
+                raise ValueError(
+                    f"Pending result journal at {self.journal_path} is unreadable; preserve it and restore a backup"
+                ) from exc
             if not isinstance(rows, list):
-                raise ValueError("Invalid pending result journal")
+                raise ValueError(f"Pending result journal at {self.journal_path} must be a JSON list")
             for row in rows:
                 row["snapshots"] = {int(uid): v for uid, v in row["snapshots"].items()}
                 entry = PendingResult(**row)
                 self._check_available(entry)
                 self._pending[entry.match_id] = entry
         if self.path.exists():
-            self._results = json.loads(self.path.read_text(encoding="utf-8"))
-            if not isinstance(self._results, list):
-                raise ValueError("Invalid match history")
+            try:
+                data = json.loads(self.path.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError) as exc:
+                raise ValueError(f"Match history at {self.path} is unreadable; preserve it and restore a backup") from exc
+            if not isinstance(data, list):
+                raise ValueError(f"Match history at {self.path} must be a JSON list; preserve it and restore a backup")
+            self._results = data
 
     def _save(self) -> None:
         # Never age out evidence for a result still waiting for staff.
         pinned = [r for r in self._results[:-MAX_HISTORY] if r["match_id"] in self._pending]
-        _write_json(self.path, pinned + self._results[-MAX_HISTORY:])
+        write_json_atomic(self.path, pinned + self._results[-MAX_HISTORY:])
 
     def pending_results(self) -> tuple[PendingResult, ...]:
         return tuple(self._pending.values())
@@ -102,13 +96,13 @@ class MatchHistoryStore:
         if self.get_result(entry.match_id) is not None:
             raise ValueError("Match already recorded")
         updated = {**self._pending, entry.match_id: entry}
-        _write_json(self.journal_path, [asdict(item) for item in updated.values()])
+        write_json_atomic(self.journal_path, [asdict(item) for item in updated.values()])
         self._pending = updated
 
     def release_result(self, match_id: str) -> None:
         updated = self._pending.copy()
         del updated[match_id]
-        _write_json(self.journal_path, [asdict(item) for item in updated.values()])
+        write_json_atomic(self.journal_path, [asdict(item) for item in updated.values()])
         self._pending = updated
 
     def add_result(self, result: MatchResult) -> None:
@@ -131,7 +125,7 @@ class MatchHistoryStore:
         else:
             self.remove_result(match_id)
 
-    def get_result(self, match_id: str) -> Optional[dict]:
+    def get_result(self, match_id: str) -> dict | None:
         for r in reversed(self._results):
             if r["match_id"] == match_id:
                 return r
@@ -165,7 +159,7 @@ class MatchHistoryStore:
                 return True
         return False
 
-    def remove_result(self, match_id: str) -> Optional[dict]:
+    def remove_result(self, match_id: str) -> dict | None:
         for i, r in enumerate(self._results):
             if r["match_id"] == match_id:
                 result = self._results.pop(i)
