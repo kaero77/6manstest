@@ -2,6 +2,7 @@ import asyncio
 import logging
 import random
 import sqlite3
+import time
 from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -139,6 +140,8 @@ class ScrimCog(commands.Cog):
 
             cleaned = True
             for channel_id in entry["channel_ids"]:
+                if channel_id in (entry["lobby_channel_id"], self.config.bot_channel_id):
+                    continue
                 channel = guild.get_channel(channel_id)
                 if channel is None:
                     continue
@@ -285,7 +288,7 @@ class ScrimCog(commands.Cog):
         try:
             async with AsyncExitStack() as rollback:
                 text_ch, lobby_vc = await create_lobby_channels(
-                    guild, match, category, rollback, text_channel=channel,
+                    guild, match, category, rollback,
                     on_channel_created=(
                         lambda channel_id: self.queue_manager.track_match_channel(match.match_id, channel_id)
                         if self.queue_manager else None
@@ -295,8 +298,18 @@ class ScrimCog(commands.Cog):
                 match.lobby_voice_id = lobby_vc.id
                 self._sync_voice_ready(guild, match)
                 await send_to_allowed_channel(
-                    text_ch, self.config.bot_channel_id, embed=lobby_ready_embed(match), view=self._lobby_view(match)
+                    text_ch, match.text_channel_id,
+                    " ".join(f"<@{player.user_id}>" for player in players),
+                    allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False),
+                    embed=lobby_ready_embed(match), view=self._lobby_view(match),
                 )
+                try:
+                    await send_to_allowed_channel(
+                        channel, self.config.bot_channel_id,
+                        f"Match `{match.match_id}` is ready. Players, join <#{text_ch.id}> for voice check and voting.",
+                    )
+                except discord.HTTPException:
+                    logger.exception("Could not link match %s in the queue", match.match_id)
                 await self._maybe_start_team_selection(guild, match)
                 if match.state == MatchState.LOBBY_WAIT:
                     self._timeout_tasks[match.match_id] = asyncio.create_task(self._lobby_timeout(guild, match.match_id))
@@ -377,7 +390,7 @@ class ScrimCog(commands.Cog):
             mentions = " ".join(f"<@{uid}>" for uid in missing)
             try:
                 await send_to_allowed_channel(
-                    text, self.config.bot_channel_id, f"{mentions} Join <#{match.lobby_voice_id}> within one minute to confirm."
+                    text, match.text_channel_id, f"{mentions} Join <#{match.lobby_voice_id}> within one minute to confirm."
                 )
             except discord.HTTPException:
                 logger.exception("Failed to remind missing players")
@@ -388,9 +401,20 @@ class ScrimCog(commands.Cog):
                 reason = "Voice confirmation timed out." if not match.all_ready else "Could not post the team vote."
                 await self._cancel_waiting(guild, match, reason)
 
-    async def _team_select_timeout(self, guild, match_id: str) -> None:
-        await asyncio.sleep(60)
+    async def _team_select_timeout(self, guild, match_id: str, view, message) -> None:
+        await asyncio.sleep(max(0, view.deadline - time.time()))
         match = self.channels.get_match(match_id)
+        if match and match.state == MatchState.TEAM_SELECT:
+            async with view.vote_lock:
+                if match.state != MatchState.TEAM_SELECT or self.channels.get_match(match_id) is not match:
+                    return
+                view.stop()
+                try:
+                    await message.edit(
+                        embed=team_vote_embed(match, outcome="No majority · Teams randomized"), view=None
+                    )
+                except discord.HTTPException:
+                    logger.exception("Could not close the team vote for %s", match_id)
         if match and match.state in (MatchState.CHOOSING, MatchState.DRAFTING):
             await asyncio.sleep(180)
         if match and match.state in (MatchState.TEAM_SELECT, MatchState.CHOOSING, MatchState.DRAFTING):
@@ -431,7 +455,7 @@ class ScrimCog(commands.Cog):
             view = TeamVoteView(self, match.match_id, match=match)
             try:
                 message = await send_to_allowed_channel(
-                    text_ch, self.config.bot_channel_id, embed=team_vote_embed(match), view=view
+                    text_ch, match.text_channel_id, embed=team_vote_embed(match, deadline=view.deadline), view=view
                 )
                 if message is None:
                     return False
@@ -448,7 +472,9 @@ class ScrimCog(commands.Cog):
                 return False
             match.state = MatchState.TEAM_SELECT
             self._cancel_timeout(match.match_id)
-            self._timeout_tasks[match.match_id] = asyncio.create_task(self._team_select_timeout(guild, match.match_id))
+            self._timeout_tasks[match.match_id] = asyncio.create_task(
+                self._team_select_timeout(guild, match.match_id, view, message)
+            )
             return True
 
     @commands.Cog.listener()
@@ -551,11 +577,11 @@ class ScrimCog(commands.Cog):
                 )
                 match.voice_orange_id = voice_orange.id
                 match.voice_blue_id = voice_blue.id
-                await send_to_allowed_channel(text_ch, self.config.bot_channel_id, embed=match_ready_embed(match))
+                await send_to_allowed_channel(text_ch, match.text_channel_id, embed=match_ready_embed(match))
                 view = WinnerVoteView(self, match.match_id)
                 await send_to_allowed_channel(
                     text_ch,
-                    self.config.bot_channel_id,
+                    match.text_channel_id,
                     embed=winner_vote_embed(match, self._votes_required(match)),
                     view=view,
                 )
@@ -575,7 +601,7 @@ class ScrimCog(commands.Cog):
             try:
                 await send_to_allowed_channel(
                     text_ch,
-                    self.config.bot_channel_id,
+                    match.text_channel_id,
                     f"Some players need to switch voice manually. Orange: <#{voice_orange.id}> "
                     f"Blue: <#{voice_blue.id}>. The lobby will stay open until the match ends.")
             except discord.HTTPException:
@@ -706,7 +732,8 @@ class ScrimCog(commands.Cog):
             channel = guild.get_channel(cid) if cid else None
             if channel:
                 try:
-                    await send_to_allowed_channel(channel, self.config.bot_channel_id, message)
+                    allowed_id = match.text_channel_id if cid == match.text_channel_id else self.config.bot_channel_id
+                    await send_to_allowed_channel(channel, allowed_id, message)
                 except discord.HTTPException:
                     logger.exception("Could not report result problem in %s", cid)
         return message

@@ -22,7 +22,7 @@ class MatchFlow(IsolatedAsyncioTestCase):
         self.guild = MagicMock(spec=discord.Guild, id=100)
         self.queue = MagicMock(spec=discord.TextChannel, id=10, guild=self.guild)
         self.queue.name = "queue"
-        self.chat = self.queue
+        self.chat = MagicMock(spec=discord.TextChannel, id=11, guild=self.guild)
         self.lobby, self.orange, self.blue = [
             MagicMock(spec=discord.VoiceChannel, id=i, guild=self.guild) for i in (12, 13, 14)]
         self.lobby.members = []
@@ -77,6 +77,55 @@ class MatchFlow(IsolatedAsyncioTestCase):
         for member in self.members[:4]:
             await vote.vote_balance.callback(self.click(member, self.chat))
 
+    async def test_match_controls_are_private_and_linked_from_queue(self):
+        match = await self.ready()
+        self.assertEqual(match.text_channel_id, self.chat.id)
+        overwrites = self.guild.create_text_channel.await_args.kwargs["overwrites"]
+        self.assertFalse(overwrites[self.guild.default_role].view_channel)
+        for member in self.members:
+            self.assertTrue(overwrites[discord.Object(id=member.id)].view_channel)
+        self.assertIn("<#11>", self.queue.send.await_args.kwargs["content"])
+        self.assertFalse(any("embed" in call.kwargs for call in self.queue.send.await_args_list))
+        self.assertIn("Password", self.chat.send.await_args_list[0].kwargs["embed"].description)
+        self.assertIn(11, self.cog.queue_manager.interrupted_matches()[0]["channel_ids"])
+        for call in self.chat.send.await_args_list:
+            view = call.kwargs["view"]
+            self.assertTrue(await view.interaction_check(self.click(self.members[0], self.chat)))
+            self.assertFalse(await view.interaction_check(self.click(self.members[0], self.queue)))
+
+    async def test_vote_deadline_survives_changes_and_closes_on_majority(self):
+        await self.ready()
+        sent = self.chat.send.await_args.kwargs
+        view = sent["view"]
+        stamp = f"<t:{view.deadline}:R>"
+        self.assertIn(stamp, sent["embed"].description)
+        click = self.click(self.members[0], self.chat)
+        for button in (view.vote_captains, view.vote_randomize):
+            await button.callback(click)
+            self.assertIn(stamp, click.response.edit_message.await_args.kwargs["embed"].description)
+        for member in self.members[1:4]:
+            click = self.click(member, self.chat)
+            await view.vote_randomize.callback(click)
+        closed = click.response.edit_message.await_args.kwargs
+        self.assertIsNone(closed["view"])
+        self.assertNotIn(stamp, closed["embed"].description)
+        self.assertIn("Randomize", closed["embed"].description)
+
+    async def test_expired_vote_rejects_late_click_and_randomizes(self):
+        match = await self.ready()
+        self.cog._cancel_timeout(match.match_id)
+        view = self.chat.send.await_args.kwargs["view"]
+        view.deadline = 0
+        click = self.click(self.members[0], self.chat)
+        await view.vote_balance.callback(click)
+        self.assertFalse(match.team_votes)
+        message = AsyncMock()
+        await self.cog._team_select_timeout(self.guild, match.match_id, view, message)
+        self.assertIn("No majority", message.edit.await_args.kwargs["embed"].description)
+        self.assertIsNone(message.edit.await_args.kwargs["view"])
+        self.assertEqual(match.state, MatchState.VOTING)
+        self.assertCountEqual(match.team_orange + match.team_blue, match.players)
+
     async def test_six_players_through_result_and_cleanup(self):
         match = await self.ready()
         await self.choose_balance()
@@ -93,6 +142,9 @@ class MatchFlow(IsolatedAsyncioTestCase):
         for ch in [self.lobby, self.orange, self.blue]:
             ch.delete.assert_awaited_once()
         self.queue.delete.assert_not_awaited()
+        self.chat.delete.assert_awaited_once()
+        self.assertTrue(any("embeds" in call.kwargs for call in self.queue.send.await_args_list))
+        self.assertFalse(any("embeds" in call.kwargs for call in self.chat.send.await_args_list))
         saved = MatchHistoryStore(self.cog.match_history.path).get_result(match.match_id)
         self.assertEqual({r["user_id"] for r in saved["players"] if r["won"]},
                          {p.user_id for p in match.team_orange})

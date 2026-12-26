@@ -28,6 +28,14 @@ class ChannelRestrictedCommandTree(app_commands.CommandTree):
         allowed_channel_id = self.client.config.bot_channel_id
         if interaction.channel_id == allowed_channel_id:
             return True
+        # Only match moderation commands may leave the configured queue channel.
+        cog = getattr(self.client, "scrim_cog", None)
+        if (cog and interaction.channel_id and interaction.type == discord.InteractionType.application_command
+                and (interaction.data or {}).get("name") in {"forceend", "fixscrimaccess"}):
+            match = cog.channels.find_match_in_channel(interaction.channel_id)
+            if (match and match.lobby_channel_id == allowed_channel_id
+                    and match.text_channel_id == interaction.channel_id):
+                return True
         if not interaction.response.is_done():
             if interaction.type == discord.InteractionType.autocomplete:
                 await interaction.response.autocomplete([])

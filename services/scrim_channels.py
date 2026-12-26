@@ -118,24 +118,20 @@ async def create_lobby_channels(
     category: discord.CategoryChannel | None,
     rollback: AsyncExitStack,
     *,
-    text_channel: discord.TextChannel | None = None,
     on_channel_created: Callable[[int], None] | None = None,
 ) -> tuple[discord.TextChannel, discord.VoiceChannel]:
     overwrites = build_lobby_overwrites(guild, match.all_player_ids)
     prefix = match.channel_prefix
     number = match.match_number
-    text = text_channel
-    if text is None:
-        text = await guild.create_text_channel(
-            f"{prefix}-chat-{number}",
-            category=category,
-            overwrites=overwrites,
-            reason="6-man scrim lobby",
-        )
-        rollback.push_async_callback(_discard_lobby_channel, text)
-        if on_channel_created:
-            on_channel_created(text.id)
-    assert text is not None
+    text = await guild.create_text_channel(
+        f"{prefix[:75]}-chat-{number}",
+        category=category,
+        overwrites=overwrites,
+        reason="6-man scrim lobby",
+    )
+    rollback.push_async_callback(_discard_lobby_channel, text)
+    if on_channel_created:
+        on_channel_created(text.id)
     voice = await guild.create_voice_channel(
         f"{prefix}-lobby-{number}",
         category=category,
@@ -190,7 +186,7 @@ async def apply_scrim_permissions(guild: discord.Guild, match: ActiveMatch) -> i
                 await channel.set_permissions(target, overwrite=perms)
             updated += 1
 
-    if match.text_channel_id:
+    if match.text_channel_id and match.text_channel_id != match.lobby_channel_id:
         channel = guild.get_channel(match.text_channel_id)
         if isinstance(channel, discord.TextChannel):
             for target, perms in build_lobby_overwrites(guild, match.all_player_ids).items():

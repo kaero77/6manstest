@@ -67,13 +67,16 @@ class ActiveMatchRecoveryTests(unittest.IsolatedAsyncioTestCase):
     async def test_restart_cancels_match_cleans_channels_and_releases_journal(self):
         self.manager.begin_active_match(1, "match-a", 10, [1, 2, 3, 4, 5, 6])
         self.manager.track_match_channel("match-a", 20)
+        self.manager.track_match_channel("match-a", 21)
+        self.manager.track_match_channel("match-a", 10)
+        room = MagicMock(spec=discord.TextChannel, id=21)
         queue_channel = MagicMock(spec=discord.TextChannel)
         queue_channel.id = 10
         temp_channel = MagicMock(spec=discord.VoiceChannel)
         temp_channel.id = 20
         temp_channel.delete = AsyncMock()
         guild = Mock()
-        guild.get_channel.side_effect = lambda cid: {10: queue_channel, 20: temp_channel}.get(cid)
+        guild.get_channel.side_effect = lambda cid: {10: queue_channel, 20: temp_channel, 21: room}.get(cid)
         cog = object.__new__(ScrimCog)
         cog.bot = Mock()
         cog.bot.get_guild.return_value = guild
@@ -87,6 +90,8 @@ class ActiveMatchRecoveryTests(unittest.IsolatedAsyncioTestCase):
             await cog.recover_interrupted_matches()
 
         temp_channel.delete.assert_awaited_once()
+        room.delete.assert_awaited_once()
+        queue_channel.delete.assert_not_awaited()
         send.assert_awaited_once()
         self.assertIn("cancelled by a bot restart", send.await_args.args[2])
         self.assertEqual(self.manager.interrupted_matches(), [])
