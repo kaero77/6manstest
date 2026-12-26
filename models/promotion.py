@@ -37,7 +37,7 @@ def check_promotion_status(store: PlayerStore, profile: PlayerProfile) -> Promot
     threshold = auto_promo_threshold(profile.rank)
     remaining = threshold - profile.effective_mmr
     if remaining <= 0:
-        reason = f"Eligible for auto-promotion to **Rank {nxt.value}**! Use `/autopromo`."
+        reason = f"Promotion threshold reached for **Rank {nxt.value}**. An admin can apply it with `/autopromo`."
         return PromotionStatus(True, reason)
 
     if profile.trial_rank == nxt:
@@ -58,3 +58,4 @@ def check_promotion_status(store: PlayerStore, profile: PlayerProfile) -> Promot
 
     reason = f"Auto-promotion at **{threshold} MMR** ({remaining} to go) -> Rank {nxt.value}."
     return PromotionStatus(False, reason)
+

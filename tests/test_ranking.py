@@ -131,9 +131,30 @@ class PlayerProgressionTests(unittest.TestCase):
         self.assertEqual(restored.trial_votes, {21})
 
     def test_achievements_are_derived_from_profile_stats(self):
-        profile = PlayerProfile(user_id=22, rank=Rank.A, career_games=100, career_wins=50, current_streak=5, peak_mmr=1800)
+        profile = PlayerProfile(user_id=22, rank=Rank.A, career_games=100, career_wins=50, current_streak=5, best_win_streak=5, peak_mmr=1800)
         names = {achievement.name for achievement in unlocked_achievements(profile)}
         self.assertEqual(names, {"First Win", "Double Digits", "Veteran Winner", "Centurion", "On a Roll", "Grand Champion"})
+
+    def test_best_streak_and_achievement_survive_loss_and_restart(self):
+        self.store.set_rank(23, Rank.D)
+        for _ in range(5):
+            self.store.record_game(23, True, mmr_delta=0)
+        profile = self.store.record_game(23, False, mmr_delta=0)
+        self.assertEqual(profile.current_streak, -1)
+        self.assertEqual(profile.best_win_streak, 5)
+        self.assertIn("On a Roll", {a.name for a in unlocked_achievements(profile)})
+        restarted = PlayerStore(self.path).get(23)
+        self.assertEqual(restarted.best_win_streak, 5)
+
+    def test_promotion_floor_adjustment_counts_in_season_mmr(self):
+        self.store.rank_check(24, 1150, Rank.E)
+        self.assertEqual(self.store.try_auto_promote(24), Rank.D)
+        self.assertEqual(self.store.get(24).season_mmr_delta, 50)
+
+    def test_staff_promotion_floor_adjustment_counts_in_season_mmr(self):
+        self.store.rank_check(25, 1350, Rank.D)
+        self.store.promote(25, Rank.C)
+        self.assertEqual(self.store.get(25).season_mmr_delta, 50)
 
     def test_player_match_history_filters_and_persists_removal(self):
         history_path = Path(self.tempdir.name) / "matches.json"
@@ -151,3 +172,4 @@ class PlayerProgressionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
