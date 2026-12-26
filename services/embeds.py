@@ -1,6 +1,6 @@
 import discord
 
-from models.match import ActiveMatch, TeamSide
+from models.match import SERIES_WINS_TO_TAKE, ActiveMatch, TeamSide
 from models.player_store import PlayerProfile, PlayerStore
 from models.promotion import PromotionStatus
 from models.seasons import season_values
@@ -50,7 +50,7 @@ def lobby_ready_embed(match: ActiveMatch) -> discord.Embed:
         description=(
             f"⏱️ Voice check: **{len(ready)}/{len(match.players)}** players ready\n\n"
             + "\n".join(rows)
-            + f"\n\n⏱️ Lobby auto-cancels in **5 minutes** if anyone is missing from voice."
+            + "\n\n⏱️ Lobby auto-cancels in **5 minutes** if anyone is missing from voice."
             + "\nJoin lobby voice to confirm. Team selection starts when everyone is in voice."
             + custom
         ),
@@ -157,11 +157,12 @@ def winner_vote_embed(match, votes_required: int) -> discord.Embed:
     blue_voters_text = " ".join(f"<@{uid}>" for uid in blue_voters) or "None"
 
     embed = discord.Embed(
-        title="🏆 Winner Vote",
+        title=f"🏆 Series Game {len(match.game_winners) + 1} Vote",
         description=(
             f"Match ID: `{match.match_id}`\n"
+            f"Best of 5 · Series score: 🟧 **{match.orange_score}** – **{match.blue_score}** 🟦\n"
             f"Votes needed: **{votes_required}**\n"
-            f"📈 Winners gain **7–13 MMR**. Losers lose **7–13 MMR** (based on team strength)."
+            f"First team to **{SERIES_WINS_TO_TAKE}** game wins takes the series. MMR is applied once after the series."
         ),
         color=COLOR_CHARCOAL,
     )
@@ -234,7 +235,10 @@ def build_match_results_embeds(
 
     embed = discord.Embed(
         title=f"🏁 Match Results — Scrim #{match.match_number}",
-        description=f"{winner_emoji} **{winner.value.title()} Team** wins! 📈 All player updates shown below.",
+        description=(
+            f"{winner_emoji} **{winner.value.title()} Team** wins the series "
+            f"**{match.orange_score}–{match.blue_score}**! 📈 All player updates shown below."
+        ),
         color=COLOR_BLURPLE,
     )
     embed.add_field(name=f"🏆 Winners ({winner.value.title()})", value=rows(winners, "Winners"), inline=False)

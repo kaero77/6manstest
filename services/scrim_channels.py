@@ -1,5 +1,6 @@
 import logging
 import re
+from collections.abc import Callable
 from contextlib import AsyncExitStack
 
 import discord
@@ -116,6 +117,7 @@ async def create_lobby_channels(
     rollback: AsyncExitStack,
     *,
     text_channel: discord.TextChannel | None = None,
+    on_channel_created: Callable[[int], None] | None = None,
 ) -> tuple[discord.TextChannel, discord.VoiceChannel]:
     overwrites = build_lobby_overwrites(guild, match.all_player_ids)
     prefix = match.channel_prefix
@@ -129,6 +131,8 @@ async def create_lobby_channels(
             reason="6-man scrim lobby",
         )
         rollback.push_async_callback(_discard_lobby_channel, text)
+        if on_channel_created:
+            on_channel_created(text.id)
     assert text is not None
     voice = await guild.create_voice_channel(
         f"{prefix}-lobby-{number}",
@@ -137,6 +141,8 @@ async def create_lobby_channels(
         reason="6-man scrim lobby voice",
     )
     rollback.push_async_callback(_discard_lobby_channel, voice)
+    if on_channel_created:
+        on_channel_created(voice.id)
     return text, voice
 
 
@@ -145,6 +151,8 @@ async def create_team_voice_channels(
     match: ActiveMatch,
     category: discord.CategoryChannel | None,
     rollback: AsyncExitStack,
+    *,
+    on_channel_created: Callable[[int], None] | None = None,
 ) -> tuple[discord.VoiceChannel, discord.VoiceChannel]:
     orange_ids = {p.user_id for p in match.team_orange}
     blue_ids = {p.user_id for p in match.team_blue}
@@ -157,6 +165,8 @@ async def create_team_voice_channels(
         reason="6-man orange team",
     )
     rollback.push_async_callback(_discard_lobby_channel, orange)
+    if on_channel_created:
+        on_channel_created(orange.id)
     blue = await guild.create_voice_channel(
         f"{prefix}-blue-{number}",
         category=category,
@@ -164,6 +174,8 @@ async def create_team_voice_channels(
         reason="6-man blue team",
     )
     rollback.push_async_callback(_discard_lobby_channel, blue)
+    if on_channel_created:
+        on_channel_created(blue.id)
     return orange, blue
 
 
@@ -208,7 +220,8 @@ async def apply_scrim_permissions(guild: discord.Guild, match: ActiveMatch) -> i
     return updated
 
 
-async def delete_scrim_channels(guild: discord.Guild, match: ActiveMatch) -> None:
+async def delete_scrim_channels(guild: discord.Guild, match: ActiveMatch) -> bool:
+    cleaned = True
     for channel_id in match.all_channel_ids():
         if channel_id == match.lobby_channel_id:
             continue
@@ -216,8 +229,12 @@ async def delete_scrim_channels(guild: discord.Guild, match: ActiveMatch) -> Non
         if channel:
             try:
                 await channel.delete(reason="6-man scrim finished")
-            except discord.HTTPException:
+            except discord.NotFound:
                 pass
+            except discord.HTTPException:
+                cleaned = False
+                logging.exception("Could not delete scrim channel %s", channel_id)
+    return cleaned
 
 
 def format_team_list(team: list[QueuedPlayer], label: str) -> str:

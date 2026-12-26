@@ -2,13 +2,15 @@ import asyncio
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from models.player_store import PlayerStore
-from models.match_history import MatchHistoryStore
 from unittest.mock import AsyncMock, MagicMock
+
 import discord
+
 from cogs.scrim import ScrimCog
 from models.channel_manager import ChannelQueueManager
 from models.match import ActiveMatch, MatchState, TeamSide
+from models.match_history import MatchHistoryStore
+from models.player_store import PlayerStore
 from models.queue import QueuedPlayer
 from models.ranks import Rank
 from views.match_views import WinnerVoteView
@@ -23,10 +25,14 @@ class Results(unittest.IsolatedAsyncioTestCase):
         self.m.state = MatchState.VOTING
         self.cog.channels.store_match(self.m)
         self.cog._finalize_match_winner = AsyncMock()
+        self.cog.queue_manager = MagicMock()
+        self.cog.queue_manager.record_moderation_action = MagicMock()
+        self.cog.queue_manager.refresh_panel = AsyncMock(return_value=False)
         self.i = MagicMock()
         self.i.channel = MagicMock(spec=discord.TextChannel)
         self.i.response.edit_message = AsyncMock()
         self.i.response.send_message = AsyncMock()
+        self.i.followup.send = AsyncMock()
         self.i.guild.get_channel.return_value.send = AsyncMock()
 
     async def test_dispute(self):
@@ -43,6 +49,9 @@ class Results(unittest.IsolatedAsyncioTestCase):
 
     async def test_duplicate_result(self):
         self.m.winner_votes = dict.fromkeys(range(3), TeamSide.BLUE)
+        self.m.orange_score = 2
+        self.m.blue_score = 2
+        self.m.game_winners = [TeamSide.ORANGE, TeamSide.BLUE, TeamSide.ORANGE, TeamSide.BLUE]
         self.i.user.id = 3
         async def delay(**kwargs):
             await asyncio.sleep(0)
@@ -60,6 +69,9 @@ class Results(unittest.IsolatedAsyncioTestCase):
         del self.cog._finalize_match_winner
         self.cog._timeout_tasks = {}
         self.cog.queue_manager = None
+        self.cog.queue_manager = MagicMock()
+        self.cog.queue_manager.record_moderation_action = MagicMock()
+        self.cog.queue_manager.refresh_panel = AsyncMock(return_value=False)
         root = Path(self.enterContext(TemporaryDirectory()))
         self.cog.store = PlayerStore(root / "players.json")
         self.cog.match_history = MatchHistoryStore(root / "matches.json")

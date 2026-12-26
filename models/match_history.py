@@ -19,6 +19,8 @@ class MatchResult:
     orange_score: int
     blue_score: int
     players: list[dict] = field(default_factory=list)
+    game_winners: list[str] = field(default_factory=list)
+    forced: bool = False
     # players: [{"user_id": int, "pre_mmr": int, "delta": int, "won": bool}]
 
 

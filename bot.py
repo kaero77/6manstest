@@ -6,9 +6,9 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from leaderboard import LeaderboardCog
 from cogs.scrim import ScrimCog
 from config import load_config
+from leaderboard import LeaderboardCog
 from models.guild_store import GuildStore
 from models.player_store import PlayerStore
 from models.rank_roles_store import RankRolesStore
@@ -60,6 +60,7 @@ class ScrimBot(commands.Bot):
 
         self.queue_manager = QueueManager(self.scrim_cog)
         self.scrim_cog.queue_manager = self.queue_manager
+        self.scrim_cog.prepare_startup_recovery()
 
         register_persistent_views(self, self.scrim_cog)
 
@@ -103,9 +104,13 @@ class ScrimBot(commands.Bot):
                     self.add_view(QueuePingView(self.scrim_cog, ch_id))
 
         if self.queue_manager is not None:
+            await self.scrim_cog.recover_interrupted_matches()
+            self.scrim_cog.restore_persisted_queues()
             await self.queue_manager.restore_all_panels()
 
     async def on_guild_join(self, guild: discord.Guild) -> None:
+        if self.scrim_cog is not None:
+            await self.scrim_cog.recover_interrupted_matches(guild.id)
         try:
             self.tree.copy_global_to(guild=guild)
             synced = await self.tree.sync(guild=guild)
