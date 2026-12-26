@@ -25,7 +25,8 @@ class LobbyTests(unittest.IsolatedAsyncioTestCase):
         self.channel.name = "queue"
         self.guild = self.channel.guild = MagicMock(spec=discord.Guild)
         self.guild.get_channel.return_value = None
-        self.text = self.channel
+        self.text = MagicMock(spec=discord.TextChannel, id=11)
+        self.guild.create_text_channel.return_value = self.text
         self.voice = self.guild.create_voice_channel.return_value
         self.text.send = AsyncMock()
         self.text.delete = AsyncMock()
@@ -59,12 +60,21 @@ class LobbyTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.cog._opening)
         self.assertFalse(self.cog._timeout_tasks)
 
+    async def test_private_room_failure_never_posts_credentials_in_queue(self):
+        self.guild.create_text_channel.side_effect = self.error
+        with self.assertLogs(level="ERROR"):
+            await self.join()
+        self.check_preserved()
+        self.guild.create_voice_channel.assert_not_awaited()
+        self.assertFalse(any("embed" in call.kwargs for call in self.channel.send.await_args_list))
+
     async def test_voice_failure_then_retry(self):
         self.guild.create_voice_channel.side_effect = self.error
         with self.assertLogs(level="ERROR"):
             await self.join()
         self.check_preserved()
-        self.text.delete.assert_not_awaited()
+        self.text.delete.assert_awaited_once()
+        self.channel.delete.assert_not_awaited()
         self.assertFalse(self.manager.join(10, QueuedPlayer(7, "7", Rank.A))[0])
         self.assertIsNone(self.manager.user_queued_channel(7))
         self.guild.create_voice_channel.side_effect = None
@@ -76,7 +86,7 @@ class LobbyTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.manager.join(11, self.players[0])[0])
 
     async def test_ready_message_failure(self):
-        self.channel.send.side_effect = self.error
+        self.text.send.side_effect = self.error
         with self.assertLogs(level="ERROR"):
             await self.join()
         self.check_preserved()
@@ -99,7 +109,7 @@ class LobbyTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(started.wait(), 2)
         await self.join()
         await self.cog.force_start.callback(self.cog, self.interaction)
-        self.guild.create_text_channel.assert_not_awaited()
+        self.guild.create_text_channel.assert_awaited_once()
         self.assertFalse(self.manager.join(11, self.players[0])[0])
         self.assertTrue(self.manager.join(11, QueuedPlayer(7, "7", Rank.A))[0])
         task.cancel()
@@ -127,16 +137,16 @@ class LobbyTests(unittest.IsolatedAsyncioTestCase):
         await self.join()
         match, = self.manager.get_matches_for_channel(10)
         self.cog._cancel_timeout(match.match_id)
-        match.text_channel_id = 10
+        match.text_channel_id = 11
         match.lobby_voice_id = 16
         voice = MagicMock(spec=discord.VoiceChannel)
         voice.members = [Mock(id=1)]
-        self.guild.get_channel.side_effect = {10: self.channel, 16: voice}.get
+        self.guild.get_channel.side_effect = {10: self.channel, 11: self.text, 16: voice}.get
         with patch("cogs.scrim.asyncio.sleep", new_callable=AsyncMock):
             task = asyncio.create_task(self.cog._lobby_timeout(self.guild, match.match_id))
             self.cog._timeout_tasks[match.match_id] = task
             await task
-        sent = [call.kwargs.get("content", "") for call in self.text.send.await_args_list]
+        sent = [call.kwargs.get("content", "") for call in self.text.send.await_args_list[1:]]
         warning = next((content for content in sent if "<@2>" in content), "\n".join(sent))
         self.assertNotIn("<@1>", warning)
         self.assertIn("<@2>", warning)
@@ -159,23 +169,24 @@ class LobbyTests(unittest.IsolatedAsyncioTestCase):
         await self.join()
         match, = self.manager.get_matches_for_channel(10)
         match.team_orange, match.team_blue = self.players[:3], self.players[3:]
-        match.text_channel_id, match.lobby_voice_id = 10, 16
-        self.guild.get_channel.side_effect = {10: self.channel, 16: self.voice}.get
+        match.text_channel_id, match.lobby_voice_id = 11, 16
+        self.guild.get_channel.side_effect = {10: self.channel, 11: self.text, 16: self.voice}.get
         orange = MagicMock(spec=discord.VoiceChannel)
         self.guild.create_voice_channel.side_effect = [orange, self.error]
         with self.assertLogs(level="ERROR"):
             await self.cog._finalize_teams_and_create_channels(self.guild, match)
         orange.delete.assert_awaited_once()
-        self.text.delete.assert_not_awaited()
+        self.text.delete.assert_awaited_once()
+        self.channel.delete.assert_not_awaited()
         self.assertFalse(self.manager.all_active_matches())
 
     async def ready_lobby(self):
         await self.join()
         match, = self.manager.get_matches_for_channel(10)
-        match.text_channel_id, match.lobby_voice_id = 10, 16
+        match.text_channel_id, match.lobby_voice_id = 11, 16
         voice = MagicMock(spec=discord.VoiceChannel)
         voice.members = [Mock(id=p.user_id) for p in match.players]
-        self.guild.get_channel.side_effect = {10: self.channel, 16: voice}.get
+        self.guild.get_channel.side_effect = {10: self.channel, 11: self.text, 16: voice}.get
         self.text.send.reset_mock()
         return match, voice
 
@@ -230,5 +241,8 @@ class LobbyTests(unittest.IsolatedAsyncioTestCase):
             deadline = asyncio.create_task(self.cog._lobby_timeout(self.guild, match.match_id))
             release.set()
             await asyncio.wait_for(asyncio.gather(first, deadline), 2)
-        self.assertEqual(self.text.send.await_count, 3)
+        self.assertEqual(self.text.send.await_count, 2)
+        self.assertIn("Could not post the team vote", self.channel.send.await_args.kwargs["content"])
+        self.text.delete.assert_awaited_once()
+        self.channel.delete.assert_not_awaited()
         self.assertFalse(self.manager.all_active_matches())
