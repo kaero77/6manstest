@@ -49,6 +49,7 @@ class PingOneMissingPlayerButton(discord.ui.Button):
 TEAM_VOTE_OPTIONS: dict[str, tuple[str, str, discord.ButtonStyle]] = {
     "balance": ("⚖️", "Balance Teams", discord.ButtonStyle.success),
     "captains": ("👑", "Captains Draft", discord.ButtonStyle.primary),
+    "choose": ("", "Choose sides", discord.ButtonStyle.primary),
     "randomize": ("🎲", "Randomize", discord.ButtonStyle.secondary),
 }
 
@@ -68,7 +69,8 @@ class TeamVoteView(discord.ui.View):
         self._finalized = False
 
     def _check_player(self, interaction: discord.Interaction) -> bool:
-        return interaction.user.id in self._match().all_player_ids
+        match = self._match()
+        return match is not None and interaction.user.id in match.all_player_ids
 
     def _match(self):
         return self.cog.channels.get_match(self.match_id)
@@ -106,21 +108,31 @@ class TeamVoteView(discord.ui.View):
 
         from services.team_formation import apply_balanced_teams, randomize_teams, start_captain_draft
 
-        if winner == "balance":
-            apply_balanced_teams(match)
-            await interaction.response.edit_message(embed=team_vote_embed(match), view=self)
-            if interaction.guild:
-                await self.cog._finalize_teams_and_create_channels(interaction.guild, match)
+        from services.team_formation import start_choose_teams
 
-        elif winner == "captains":
+        if winner == "choose":
+            start_choose_teams(match)
+            view = SideView(self.cog, self.match_id)
+            await interaction.response.edit_message(embed=view.roster(match), view=view)
+            return
+        if winner == "captains":
             start_captain_draft(match)
-            await interaction.response.edit_message(embed=draft_embed(match), view=DraftPickView(self.cog, self.match_id, match.draft_pool))
-
-        elif winner == "randomize":
+            if match.draft_pool:
+                view = DraftPickView(self.cog, self.match_id, match.draft_pool)
+                await interaction.response.edit_message(embed=draft_embed(match), view=view)
+                return
+        elif winner == "balance":
+            apply_balanced_teams(match)
+        else:
             randomize_teams(match)
-            await interaction.response.edit_message(embed=team_vote_embed(match), view=self)
-            if interaction.guild:
-                await self.cog._finalize_teams_and_create_channels(interaction.guild, match)
+        await self.cog.finish_selection(interaction, match, team_vote_embed(match))
+
+    @discord.ui.button(label="Choose sides", style=discord.ButtonStyle.primary)
+    async def vote_choose(self, interaction, button):
+        if not self._check_player(interaction):
+            await interaction.response.send_message("Only match players can vote.", ephemeral=True)
+            return
+        await self._process_vote(interaction, "choose")
 
     @discord.ui.button(label="⚖️ Balance Teams", style=discord.ButtonStyle.success)
     async def vote_balance(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
@@ -145,6 +157,40 @@ class TeamVoteView(discord.ui.View):
 
 
 # ── Draft Pick View ─────────────────────────────────────────────────
+
+class SideView(discord.ui.View):
+    def __init__(self, cog, match_id):
+        super().__init__(timeout=300)
+        self.cog = cog
+        self.match_id = match_id
+
+    @staticmethod
+    def roster(match):
+        embed = discord.Embed(title="Choose your side", description="Picks are final. Remaining slots fill automatically four minutes after voting began.")
+        for label, team in (("Orange", match.team_orange), ("Blue", match.team_blue)):
+            embed.add_field(name=label, value=" ".join(f"<@{p.user_id}>" for p in team) or "Empty")
+        return embed
+
+    async def pick(self, interaction, side):
+        from services.team_formation import choose_team_side, choose_teams_complete
+
+        match = self.cog.channels.get_match(self.match_id)
+        error = choose_team_side(match, interaction.user.id, side) if match else "Match ended."
+        if error:
+            await interaction.response.send_message(error, ephemeral=True)
+        elif choose_teams_complete(match):
+            await self.cog.finish_selection(interaction, match, self.roster(match))
+        else:
+            await interaction.response.edit_message(embed=self.roster(match), view=self)
+
+    @discord.ui.button(label="Orange", style=discord.ButtonStyle.danger)
+    async def orange(self, interaction, button):
+        await self.pick(interaction, TeamSide.ORANGE)
+
+    @discord.ui.button(label="Blue", style=discord.ButtonStyle.primary)
+    async def blue(self, interaction, button):
+        await self.pick(interaction, TeamSide.BLUE)
+
 
 class DraftPickView(discord.ui.View):
     def __init__(self, cog: "ScrimCog", match_id: str, pool) -> None:

@@ -105,6 +105,8 @@ def team_vote_embed(match: ActiveMatch) -> discord.Embed:
         value=_voter_list(randomize_voters),
         inline=False,
     )
+    embed.add_field(name=f"Choose sides ({counts['choose']})",
+                    value=_voter_list([u for u, v in match.team_votes.items() if v == "choose"]), inline=False)
     embed.add_field(name="📊 Voting", value=f"**{len(voted_ids)}/{total}** voted — **{remaining}** remaining", inline=False)
     _apply_footer(embed)
     return embed

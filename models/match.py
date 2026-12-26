@@ -95,7 +95,7 @@ class ActiveMatch:
         return None
 
     def team_vote_counts(self) -> dict[str, int]:
-        counts: dict[str, int] = {"balance": 0, "captains": 0, "randomize": 0}
+        counts: dict[str, int] = {"balance": 0, "captains": 0, "randomize": 0, "choose": 0}
         for v in self.team_votes.values():
             if v in counts:
                 counts[v] += 1

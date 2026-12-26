@@ -96,3 +96,12 @@ def choose_team_side(match: ActiveMatch, user_id: int, side: TeamSide) -> str | 
 def choose_teams_complete(match: ActiveMatch) -> bool:
     team_size = len(match.players) // 2
     return len(match.team_orange) == team_size and len(match.team_blue) == team_size
+
+
+def fill_remaining_slots(match: ActiveMatch) -> None:
+    assigned = match.team_orange + match.team_blue
+    remaining = [p for p in match.players if p not in assigned]
+    random.shuffle(remaining)
+    split = len(match.players) // 2 - len(match.team_orange)
+    match.team_orange.extend(remaining[:split])
+    match.team_blue.extend(remaining[split:])

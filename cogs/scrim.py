@@ -91,7 +91,7 @@ class ScrimCog(commands.Cog):
 
     def _cancel_timeout(self, match_id: str) -> None:
         task = self._timeout_tasks.pop(match_id, None)
-        if task and not task.done():
+        if task and task is not asyncio.current_task() and not task.done():
             task.cancel()
 
     async def refresh_all_queue_panels(self) -> None:
@@ -251,8 +251,11 @@ class ScrimCog(commands.Cog):
     async def _team_select_timeout(self, match_id: str) -> None:
         await asyncio.sleep(60)
         match = self.channels.get_match(match_id)
-        if match and match.state == MatchState.TEAM_SELECT:
-            randomize_teams(match)
+        if match and match.state in (MatchState.CHOOSING, MatchState.DRAFTING):
+            await asyncio.sleep(180)
+        if match and match.state in (MatchState.TEAM_SELECT, MatchState.CHOOSING, MatchState.DRAFTING):
+            from services.team_formation import fill_remaining_slots
+            fill_remaining_slots(match)
             channel = self.bot.get_channel(match.lobby_channel_id)
             if isinstance(channel, discord.TextChannel) and channel.guild:
                 await self._finalize_teams_and_create_channels(channel.guild, match)
@@ -363,7 +366,17 @@ class ScrimCog(commands.Cog):
 
         await interaction.response.send_message(f"<@{user_id}> please join <#{match.lobby_voice_id}> for your 6-man lobby.")
 
+    async def finish_selection(self, interaction, match, embed):
+        self._cancel_timeout(match.match_id)
+        match.state = MatchState.ACTIVE
+        try:
+            await interaction.response.edit_message(embed=embed, view=None)
+        except discord.HTTPException:
+            logging.exception("Failed to close team selection")
+        await self._finalize_teams_and_create_channels(interaction.guild, match)
+
     async def _finalize_teams_and_create_channels(self, guild: discord.Guild, match: ActiveMatch) -> None:
+        match.state = MatchState.ACTIVE
         queue_ch = guild.get_channel(match.lobby_channel_id)
         category = None
         if isinstance(queue_ch, discord.TextChannel):
@@ -584,9 +597,7 @@ class ScrimCog(commands.Cog):
         if match.draft_pool:
             await interaction.response.edit_message(embed=draft_embed(match), view=DraftPickView(self, match_id, match.draft_pool))
             return
-        await interaction.response.edit_message(embed=draft_embed(match), view=None)
-        if interaction.guild:
-            await self._finalize_teams_and_create_channels(interaction.guild, match)
+        await self.finish_selection(interaction, match, draft_embed(match))
 
     async def handle_winner_vote(self, interaction: discord.Interaction, match_id: str, side: TeamSide) -> None:
         match = self.channels.get_match(match_id)
