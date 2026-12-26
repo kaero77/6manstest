@@ -1,4 +1,5 @@
 from models.match import ActiveMatch, MatchState
+from models.matchmaker import party_fits
 from models.queue import QueuedPlayer, ScrimQueue
 
 _ACTIVE_STATES = {
@@ -54,11 +55,34 @@ class ChannelQueueManager:
         self._user_channel[player.user_id] = channel_id
         return True, ""
 
+    def join_party(self, channel_id: int, players: list[QueuedPlayer]) -> str | None:
+        ids = {p.user_id for p in players}
+        if len(ids) != len(players) or len(ids) not in (2, 3):
+            return "Invite one or two different teammates."
+        if any(uid in self._user_channel or self.user_in_active_match(uid) for uid in ids):
+            return "A party member is already queued or playing."
+        queue = self.get_queue(channel_id)
+        for p in players:
+            p.party_id = players[0].user_id
+        if not party_fits(queue.list_players() + players, self.max_size // 2):
+            for p in players:
+                p.party_id = None
+            return "This queue cannot fit the party on one team."
+        for p in players:
+            queue.join(p)
+            self._user_channel[p.user_id] = channel_id
+        return None
+
     def leave(self, channel_id: int, user_id: int) -> QueuedPlayer | None:
         queue = self.get_queue(channel_id)
         removed = queue.leave(user_id)
         if removed and self._user_channel.get(user_id) == channel_id:
             del self._user_channel[user_id]
+        if removed and removed.party_id is not None:
+            for p in queue.list_players():
+                if p.party_id == removed.party_id:
+                    queue.leave(p.user_id)
+                    self._user_channel.pop(p.user_id, None)
         return removed
 
     def leave_any(self, user_id: int) -> tuple[int, QueuedPlayer] | None:

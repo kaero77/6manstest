@@ -1,7 +1,7 @@
 import random
 
 from models.match import ActiveMatch, MatchState, TeamSide
-from models.matchmaker import balance_teams
+from models.matchmaker import balance_teams, valid_splits
 from models.queue import QueuedPlayer
 
 
@@ -50,6 +50,10 @@ def draft_pick(match: ActiveMatch, picker_id: int, picked: QueuedPlayer) -> str 
 
 
 def randomize_teams(match: ActiveMatch) -> None:
+    if any(p.party_id is not None for p in match.players):
+        split = random.choice(list(valid_splits(match.players)))
+        match.team_orange, match.team_blue = split.team_a, split.team_b
+        return
     shuffled = list(match.players)
     random.shuffle(shuffled)
     mid = len(shuffled) // 2
@@ -99,6 +103,9 @@ def choose_teams_complete(match: ActiveMatch) -> bool:
 
 
 def fill_remaining_slots(match: ActiveMatch) -> None:
+    if match.state == MatchState.TEAM_SELECT:
+        randomize_teams(match)
+        return
     assigned = match.team_orange + match.team_blue
     remaining = [p for p in match.players if p not in assigned]
     random.shuffle(remaining)

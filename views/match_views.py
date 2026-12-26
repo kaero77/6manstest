@@ -67,6 +67,10 @@ class TeamVoteView(discord.ui.View):
         self.cog = cog
         self.match_id = match_id
         self._finalized = False
+        match = self._match()
+        if match and any(p.party_id is not None for p in match.players):
+            self.remove_item(self.vote_captains)
+            self.remove_item(self.vote_choose)
 
     def _check_player(self, interaction: discord.Interaction) -> bool:
         match = self._match()

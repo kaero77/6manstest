@@ -107,6 +107,10 @@ def team_vote_embed(match: ActiveMatch) -> discord.Embed:
     )
     embed.add_field(name=f"Choose sides ({counts['choose']})",
                     value=_voter_list([u for u, v in match.team_votes.items() if v == "choose"]), inline=False)
+    if any(p.party_id is not None for p in match.players):
+        embed.remove_field(3)
+        embed.remove_field(1)
+        embed.description += "\nParties stay together. Only balanced and random splits are available."
     embed.add_field(name="📊 Voting", value=f"**{len(voted_ids)}/{total}** voted — **{remaining}** remaining", inline=False)
     _apply_footer(embed)
     return embed

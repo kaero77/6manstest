@@ -13,6 +13,7 @@ from config import Config
 from models.channel_manager import ChannelQueueManager
 from models.guild_store import GuildStore
 from models.match import ActiveMatch, MatchState, TeamSide
+from models.matchmaker import party_fits
 from models.match_history import MatchHistoryStore, MatchResult
 from models.player_store import PlayerStore
 from models.rank_roles_store import RankRolesStore
@@ -662,6 +663,7 @@ class ScrimCog(commands.Cog):
                 "`/rank` - your rank, MMR, record, winrate and streak\n"
                 "`/leaderboard` - paged leaderboard for your rank\n"
                 "`/join` / `/leave` - queue controls\n"
+                "`/party` - invite one or two teammates\n"
                 "`/queue` - repost the queue panel\n"
                 "`/rules` - rank and promotion rules\n"
                 "`/autopromo` - promote when you've earned +150 MMR above your rank floor"
@@ -895,6 +897,20 @@ class ScrimCog(commands.Cog):
             await interaction.followup.send(f"Error reverting match: {e}", ephemeral=True)
             raise
 
+    @app_commands.command(name="party", description="Invite one or two teammates to queue together")
+    async def party(self, interaction: discord.Interaction, teammate: discord.Member, third: discord.Member | None = None):
+        from views.party import PartyInvite
+        members = [interaction.user, teammate] + ([third] if third else [])
+        if not self._require_scrim_channel(interaction) or not isinstance(interaction.channel, discord.TextChannel):
+            await interaction.response.send_message("Use a queue channel.", ephemeral=True)
+            return
+        if len({m.id for m in members}) != len(members) or any(m.bot for m in members):
+            await interaction.response.send_message("Choose distinct human players.", ephemeral=True)
+            return
+        view = PartyInvite(self, members)
+        await interaction.response.send_message(view.summary(), view=view,
+                                                allowed_mentions=discord.AllowedMentions(users=True))
+
     @app_commands.command(name="join", description="Join the 6-man queue in this channel")
     async def join(self, interaction: discord.Interaction) -> None:
         if not self._require_scrim_channel(interaction):
@@ -992,6 +1008,9 @@ class ScrimCog(commands.Cog):
         players = self.channels.get_queue(interaction.channel_id).list_players()
         if len(players) < 2 or len(players) % 2 != 0:
             await interaction.response.send_message("Need an even number of players, minimum 2.", ephemeral=True)
+            return
+        if not party_fits(players, len(players) // 2):
+            await interaction.response.send_message("Starting now would split a party.", ephemeral=True)
             return
         await self._open_queue(interaction, interaction.channel)
 
