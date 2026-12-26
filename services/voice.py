@@ -15,10 +15,17 @@ async def move_team_to_voice(
     guild: discord.Guild,
     team_ids: set[int],
     channel: discord.VoiceChannel,
+    *,
+    lobby_id: int | None,
 ) -> int:
     moved = 0
     for user_id in team_ids:
         member = guild.get_member(user_id)
-        if member and await move_member_to_voice(member, channel):
+        if not member or not member.voice or not member.voice.channel:
+            continue
+        current_id = member.voice.channel.id
+        if current_id == channel.id:
+            moved += 1
+        elif current_id == lobby_id and await move_member_to_voice(member, channel):
             moved += 1
     return moved

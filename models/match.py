@@ -14,6 +14,7 @@ class MatchState(str, Enum):
     CHOOSING = "choosing"
     ACTIVE = "active"
     VOTING = "voting"
+    SAVE_FAILED = "save_failed"
     DISPUTED = "disputed"
     FINALIZING = "finalizing"
     DONE = "done"
@@ -77,7 +78,7 @@ class ActiveMatch:
         match_number: int,
     ) -> "ActiveMatch":
         return ActiveMatch(
-            match_id=uuid4().hex[:6],
+            match_id=uuid4().hex[:12],
             lobby_channel_id=lobby_channel_id,
             players=players,
             channel_prefix=channel_prefix,

@@ -10,6 +10,7 @@ _ACTIVE_STATES = {
     MatchState.ACTIVE,
     MatchState.VOTING,
     MatchState.DISPUTED,
+    MatchState.SAVE_FAILED,
     MatchState.FINALIZING,
 }
 
