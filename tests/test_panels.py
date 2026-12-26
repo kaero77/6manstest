@@ -39,7 +39,7 @@ class Panels(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.old.edit.await_count, 2)
         view = self.old.edit.await_args.kwargs["view"]
         self.assertTrue(view.is_persistent())
-        self.assertEqual(len(view.children), 3)
+        self.assertEqual(len(view.children), 4)
         self.assertIn("scrim:ping:10", [b.custom_id for b in view.children])
 
     async def test_transient_edit_failure_preserves_message(self):

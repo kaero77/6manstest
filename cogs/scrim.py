@@ -4,6 +4,7 @@ import random
 import sqlite3
 import time
 from contextlib import AsyncExitStack
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -55,11 +56,13 @@ from services.team_formation import (
     draft_pick,
 )
 from services.voice import move_team_to_voice
+from views.help import HelpView, help_embed
 from views.match_views import (
     DraftPickView,
     LobbyReadyView,
     WinnerVoteView,
 )
+from views.queue_panel import build_my_queue_embed
 
 if TYPE_CHECKING:
     from queue_manager import QueueManager
@@ -296,13 +299,17 @@ class ScrimCog(commands.Cog):
                 )
                 match.text_channel_id = text_ch.id
                 match.lobby_voice_id = lobby_vc.id
+                match.voice_check_deadline_at = datetime.now(UTC) + timedelta(minutes=5)
                 self._sync_voice_ready(guild, match)
-                await send_to_allowed_channel(
+                lobby_message = await send_to_allowed_channel(
                     text_ch, match.text_channel_id,
                     " ".join(f"<@{player.user_id}>" for player in players),
                     allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False),
                     embed=lobby_ready_embed(match), view=self._lobby_view(match),
                 )
+                if lobby_message is None:
+                    raise RuntimeError("Private lobby message was blocked by the channel policy")
+                match.lobby_message_id = lobby_message.id
                 try:
                     await send_to_allowed_channel(
                         channel, self.config.bot_channel_id,
@@ -345,7 +352,7 @@ class ScrimCog(commands.Cog):
                     logger.exception("Could not announce the final join in %s", channel.id)
             await self._begin_lobby(channel, players)
             message = f"Started a match with {len(players)} players."
-        except (discord.HTTPException, sqlite3.Error):
+        except (discord.HTTPException, sqlite3.Error, RuntimeError):
             logger.exception("Lobby setup failed for queue %s", channel.id)
             message = "Lobby setup failed. Players are still queued. A queued player can press Join to retry."
             try:
@@ -379,8 +386,15 @@ class ScrimCog(commands.Cog):
             await self._cancel_waiting(interaction.guild, match, "A player declined the lobby.")
 
     async def _lobby_timeout(self, guild, match_id: str) -> None:
+        match = self.channels.get_match(match_id)
+        if not match or match.state != MatchState.LOBBY_WAIT:
+            return
         deadline = asyncio.get_running_loop().time() + 300
-        await asyncio.sleep(240)
+        if match.voice_check_deadline_at is not None:
+            deadline = asyncio.get_running_loop().time() + max(
+                0, (match.voice_check_deadline_at - datetime.now(UTC)).total_seconds()
+            )
+        await asyncio.sleep(max(0, deadline - asyncio.get_running_loop().time() - 60))
         match = self.channels.get_match(match_id)
         if not match or match.state != MatchState.LOBBY_WAIT:
             return
@@ -442,6 +456,23 @@ class ScrimCog(commands.Cog):
         missing = [player for player in match.players if player.user_id not in ready]
         return LobbyReadyView(self, match.match_id, missing)
 
+    async def _refresh_lobby_status_message(
+        self, guild: discord.Guild, match: ActiveMatch, *, close_controls: bool = False
+    ) -> None:
+        if not match.text_channel_id or not match.lobby_message_id:
+            return
+        channel = guild.get_channel(match.text_channel_id)
+        if not isinstance(channel, discord.TextChannel):
+            return
+        message = channel.get_partial_message(match.lobby_message_id)
+        try:
+            await message.edit(
+                embed=lobby_ready_embed(match),
+                view=None if close_controls else self._lobby_view(match),
+            )
+        except discord.HTTPException:
+            logger.exception("Could not refresh voice check for match %s", match.match_id)
+
     async def _maybe_start_team_selection(self, guild: discord.Guild, match: ActiveMatch) -> bool:
         from views.match_views import TeamVoteView
 
@@ -498,7 +529,10 @@ class ScrimCog(commands.Cog):
             match = self.channels.find_match_in_channel(channel_id)
             if match and match.state == MatchState.LOBBY_WAIT and member.id in match.all_player_ids:
                 self._sync_voice_ready(member.guild, match)
-                await self._maybe_start_team_selection(member.guild, match)
+                started = await self._maybe_start_team_selection(member.guild, match)
+                await self._refresh_lobby_status_message(
+                    member.guild, match, close_controls=started or match.state != MatchState.LOBBY_WAIT
+                )
                 break
 
     async def handle_lobby_ready(self, interaction: discord.Interaction, match_id: str) -> None:
@@ -878,7 +912,10 @@ class ScrimCog(commands.Cog):
 
         player = self._make_queued_player(interaction.user)
         if player is None:
-            await interaction.response.send_message("You need a rank before joining the queue.", ephemeral=True)
+            await interaction.response.send_message(
+                "You need a rank before joining. New players can use `/register`; otherwise ask staff for a rank check.",
+                ephemeral=True,
+            )
             return
 
         if await self._reject_opening(interaction, channel_id):
@@ -899,15 +936,19 @@ class ScrimCog(commands.Cog):
                 await interaction.response.send_message("Queue storage is unavailable. Please try again shortly.", ephemeral=True)
                 return
 
-        role_id = self.guild_store.get_rank_role(channel.guild.id, player.rank)
-        rank_ping = f"<@&{role_id}>" if role_id else f"Rank {player.rank.value}"
-        announcement = f"<@{player.user_id}> joined the queue as Rank {player.rank.value}. {rank_ping}"
         if queue.is_full():
-            await self._open_queue(interaction, channel, announcement + ", queue is full.")
+            await self._open_queue(
+                interaction, channel,
+                f"The queue is full ({len(queue)}/{queue.max_size}). Setting up your private match room now.",
+            )
             return
 
-        await interaction.response.send_message(f"Joined queue ({len(queue)}/{queue.max_size}).", ephemeral=True)
-        await send_to_allowed_channel(channel, self.config.bot_channel_id, announcement + ", queue is open.")
+        position = next(i for i, queued in enumerate(queue.list_players(), start=1) if queued.user_id == player.user_id)
+        await interaction.response.send_message(
+            f"✅ You joined the queue: **#{position} of {queue.max_size}**. "
+            "Use **My Queue Status** on the panel to check your wait.",
+            ephemeral=True,
+        )
         await self._refresh_panel(channel_id)
 
     async def handle_queue_leave(self, interaction: discord.Interaction, channel_id: int) -> None:
@@ -928,14 +969,62 @@ class ScrimCog(commands.Cog):
             except sqlite3.Error:
                 await interaction.response.send_message("Queue storage is unavailable. You are still queued; please retry.", ephemeral=True)
                 return
+        before_count = len(queue)
         removed = self.channels.leave(channel_id, interaction.user.id)
         if removed is None:
             await interaction.response.send_message("You are not in this queue.", ephemeral=True)
             return
         queue = self.channels.get_queue(channel_id)
-        await interaction.response.send_message(f"Left queue ({len(queue)}/{queue.max_size} remaining).", ephemeral=True)
+        party_removed = before_count - len(queue)
+        party_note = f" Your party left together ({party_removed} players)." if party_removed > 1 else ""
+        await interaction.response.send_message(
+            f"✅ You left the queue ({len(queue)}/{queue.max_size} players remain).{party_note}",
+            ephemeral=True,
+        )
         if self.queue_manager:
             await self.queue_manager.refresh_panel(channel_id)
+
+    async def handle_my_queue_status(self, interaction: discord.Interaction, panel_channel_id: int) -> None:
+        user_id = interaction.user.id
+        queue_channel_id = self.channels.user_queued_channel(user_id)
+        if queue_channel_id is not None:
+            queue = self.channels.get_queue(queue_channel_id)
+            embed = build_my_queue_embed(
+                queue_channel_id, queue.max_size, queue.list_players(), user_id
+            )
+            await interaction.response.send_message(embed=embed, ephemeral=True)
+            return
+
+        match = next((m for m in self.channels.all_active_matches() if user_id in m.all_player_ids), None)
+        if match is not None:
+            state = {
+                MatchState.LOBBY_WAIT: "Voice check — join the lobby voice channel",
+                MatchState.TEAM_SELECT: "Team selection — vote in the private match room",
+                MatchState.DRAFTING: "Captains draft — follow the pick buttons",
+                MatchState.CHOOSING: "Choose teams — pick a side in the private match room",
+                MatchState.ACTIVE: "Match in progress — continue through game result votes",
+                MatchState.VOTING: "Result voting — confirm the last game in the private match room",
+            }.get(match.state, match.state.value.replace("_", " ").title())
+            embed = discord.Embed(
+                title="🎮 Your Match Status",
+                description=f"**{state}**\nMatch `{match.match_id}`",
+                color=discord.Color.blurple(),
+            )
+            if match.text_channel_id:
+                embed.add_field(name="Private match room", value=f"<#{match.text_channel_id}>", inline=True)
+            if match.lobby_voice_id and match.state == MatchState.LOBBY_WAIT:
+                embed.add_field(name="Lobby voice", value=f"<#{match.lobby_voice_id}>", inline=True)
+            embed.set_footer(text="Match status updates in your private match room.")
+            await interaction.response.send_message(embed=embed, ephemeral=True)
+            return
+
+        embed = build_my_queue_embed(
+            panel_channel_id,
+            self.channels.get_queue(panel_channel_id).max_size,
+            self.channels.get_queue(panel_channel_id).list_players(),
+            user_id,
+        )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
 
     async def handle_register(self, interaction: discord.Interaction) -> None:
         guild = interaction.guild
@@ -1113,6 +1202,7 @@ class ScrimCog(commands.Cog):
                 "`/rank` or `/profile` - rank, current/peak MMR, record and progression\n"
                 "`/leaderboard` - rank leaderboard; includes seasonal MMR and win-rate sorts\n"
                 "`/compare`, `/matchhistory`, `/achievements` - player profile tools\n"
+                "`/help` - quick start and topic-by-topic guide\n"
                 "`/vote @player` - vote on an active promotion trial\n"
                 "`/join` / `/leave` - queue controls\n"
                 "`/party` - invite one or two teammates\n"
@@ -1136,6 +1226,15 @@ class ScrimCog(commands.Cog):
                 inline=False,
             )
         await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @app_commands.command(name="help", description="Open the player guide and quick-start steps")
+    async def help(self, interaction: discord.Interaction) -> None:
+        staff = is_owner_or_admin(interaction)
+        await interaction.response.send_message(
+            embed=help_embed("start", is_staff=staff),
+            view=HelpView(is_staff=staff),
+            ephemeral=True,
+        )
 
     @app_commands.command(name="rules", description="Show 6-man rank rules")
     async def rules(self, interaction: discord.Interaction) -> None:

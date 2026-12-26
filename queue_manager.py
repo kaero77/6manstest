@@ -18,8 +18,7 @@ from models.queue import QueuedPlayer
 from models.ranks import Rank
 from ping_panel import QueuePingView
 from services.channel_policy import send_to_allowed_channel
-from services.embeds import FOOTER_TEXT
-from views.queue_panel import QueuePanelView
+from views.queue_panel import QueuePanelView, build_queue_embed
 
 if TYPE_CHECKING:
     from cogs.scrim import ScrimCog
@@ -290,30 +289,4 @@ class QueueManager:
         return True
 
     def _build_embed(self, channel_id: int, queue_size: int, players: list, active_matches: int = 0) -> discord.Embed:
-        filled = len(players)
-        bar = "".join("\u25a0" if i < filled else "\u25a1" for i in range(queue_size))
-        description = (
-            f"Queue: **{filled}/{queue_size}**  `{bar}`\n"
-            "Join with the button below. When the queue fills, a private lobby opens."
-        )
-        if active_matches:
-            description += f"\n\nActive matches from this channel: **{active_matches}**"
-
-        embed = discord.Embed(
-            title="\U0001f3ae 6-Man Queue",
-            description=description,
-            color=discord.Color.blurple(),
-        )
-        if players:
-            embed.add_field(
-                name="\U0001f465 Players",
-                value="\n".join(
-                    f"`{i + 1:02}` <@{p.user_id}> \u2014 Rank {p.rank.value} \u2014 {p.mmr} MMR"
-                    for i, p in enumerate(players)
-                ),
-                inline=False,
-            )
-        else:
-            embed.add_field(name="\U0001f465 Players", value="No one is queued yet.", inline=False)
-        embed.set_footer(text=FOOTER_TEXT)
-        return embed
+        return build_queue_embed(channel_id, queue_size, players, active_matches)

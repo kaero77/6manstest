@@ -56,6 +56,8 @@ class ActiveMatch:
     # Created channels
     lobby_voice_id: int | None = None
     text_channel_id: int | None = None
+    lobby_message_id: int | None = None
+    voice_check_deadline_at: datetime | None = None
     voice_orange_id: int | None = None
     voice_blue_id: int | None = None
     private_match_name: str | None = None

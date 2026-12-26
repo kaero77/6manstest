@@ -1,3 +1,5 @@
+from datetime import UTC, timedelta
+
 import discord
 
 from models.match import SERIES_WINS_TO_TAKE, ActiveMatch, TeamSide
@@ -55,13 +57,21 @@ def lobby_ready_embed(match: ActiveMatch) -> discord.Embed:
             f"Password: `{match.private_match_password}`"
         )
 
+    if match.all_ready:
+        voice_status = "\n\n✅ Everyone is in lobby voice. Team selection is starting."
+    else:
+        voice_status = (
+            "\n\n⏱️ If anyone is still missing, this lobby closes "
+            + _lobby_deadline_text(match)
+            + "\nJoin lobby voice to confirm. Team selection starts when everyone is in voice."
+        )
+
     embed = discord.Embed(
         title=f"🎮 Lobby {match.channel_prefix.replace('-', ' ').title()} #{match.match_number}",
         description=(
             f"⏱️ Voice check: **{len(ready)}/{len(match.players)}** players ready\n\n"
             + "\n".join(rows)
-            + "\n\n⏱️ Lobby auto-cancels in **5 minutes** if anyone is missing from voice."
-            + "\nJoin lobby voice to confirm. Team selection starts when everyone is in voice."
+            + voice_status
             + custom
         ),
         color=COLOR_BLURPLE,
@@ -72,6 +82,15 @@ def lobby_ready_embed(match: ActiveMatch) -> discord.Embed:
         embed.add_field(name="🔊 Lobby Voice", value=f"<#{match.lobby_voice_id}>", inline=True)
     _apply_footer(embed)
     return embed
+
+
+def _lobby_deadline_text(match: ActiveMatch) -> str:
+    deadline = match.voice_check_deadline_at
+    if deadline is None:
+        deadline = match.created_at + timedelta(minutes=5)
+    if deadline.tzinfo is None:
+        deadline = deadline.replace(tzinfo=UTC)
+    return f"<t:{int(deadline.timestamp())}:R>."
 
 
 def team_vote_embed(match: ActiveMatch, *, deadline: int | None = None, outcome: str | None = None) -> discord.Embed:
@@ -208,6 +227,7 @@ def rank_card_embed(
     embed.add_field(name="🏔️ Peak MMR", value=f"**{profile.peak_mmr}**", inline=True)
     embed.add_field(name="🏆 Leaderboard", value=f"**#{position}**" if position else "Unranked", inline=True)
     embed.add_field(name="🔥 Streak", value=f"**{_streak_text(profile)}**", inline=True)
+    embed.add_field(name="🏅 Best Win Streak", value=f"**{profile.best_win_streak}**", inline=True)
     embed.add_field(name="📊 Record", value=f"**{profile.wins}W — {profile.losses}L**", inline=True)
     embed.add_field(name="📈 Win Rate", value=f"**{_winrate(profile):.1f}%**", inline=True)
     embed.add_field(name="🎮 Games", value=f"**{profile.games_played}**", inline=True)

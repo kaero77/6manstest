@@ -22,12 +22,12 @@ The queue manager supports per-channel queues and prevents a player from joining
 
 ## Queue Panel (Buttons)
 
-Run `/setup queuepanel` in the configured bot channel to post a persistent **Join Queue** / **Leave Queue** panel. The panel message ID and waiting queue roster are stored in the existing SQLite QueueManager database and restored after restart.
+Run `/setup queuepanel` in the configured bot channel to post a persistent **Join Queue** / **Leave Queue** / **My Queue Status** panel. The panel shows slots filled out of six, each player's rank and MMR, and a live relative join time. **My Queue Status** privately shows your queue position and wait. Joining and leaving gives private confirmation; routine joins no longer add a public chat message. The panel message ID and waiting queue roster are stored in the existing SQLite QueueManager database and restored after restart.
 
 ## Match Flow
 
 1. **6 players join** the queue (button or `/join`)
-2. The bot links a private match room in the queue. Players and staff can see the room. Players join lobby voice to confirm.
+2. The bot links a private match room in the queue. Players and staff can see the room. The lobby card updates as players join or leave lobby voice and shows a Discord countdown to timeout.
 3. Players have 60 seconds to choose a method. A majority ends the vote early. Without one, teams are randomized. Players vote for **Balanced**, **Team Captains**, **Randomise**, or **Choose Teams**. Balanced mode minimizes team MMR difference among valid splits; it does not promise a maximum gap. Draft and self-pick modes are not MMR-balanced.
 4. The bot creates temporary orange and blue voice channels.
 5. After each game, players vote **Orange Won** / **Blue Won** in the private match room. For six players, four votes confirm a game result. Smaller matches use a majority threshold, capped by the number of players.
@@ -40,6 +40,7 @@ Run `/setup queuepanel` in the configured bot channel to post a persistent **Joi
 | Command | Description |
 |---------|-------------|
 | `/commands` | List all bot commands |
+| `/help` | Open a private, topic-by-topic quick-start guide |
 | `/rules` | Show rank rules |
 | `/rank` | Your rank, scrim MMR, promotion status |
 | `/profile [player]` | Current and peak MMR, career and seasonal stats |
@@ -103,9 +104,9 @@ Achievements are derived from player records: first/10/50 wins, 100 career games
 ## Setup
 
 1. Create a bot at [Discord Developer Portal](https://discord.com/developers/applications)
-2. Enable **Server Members Intent**
+2. Enable **Server Members Intent**. The bot requests voice-state updates for lobby ready checks.
 3. Invite with `bot` + `applications.commands` scopes
-4. Grant **Manage Roles** if using rank role assignment
+4. Grant **Manage Channels** and **Move Members** for private match and voice setup. Grant **Manage Roles** if using rank role assignment.
 
 ```powershell
 cd rocket-league-scrim-bot

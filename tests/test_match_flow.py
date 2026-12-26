@@ -23,6 +23,7 @@ class MatchFlow(IsolatedAsyncioTestCase):
         self.queue = MagicMock(spec=discord.TextChannel, id=10, guild=self.guild)
         self.queue.name = "queue"
         self.chat = MagicMock(spec=discord.TextChannel, id=11, guild=self.guild)
+        self.chat.get_partial_message.return_value.edit = AsyncMock()
         self.lobby, self.orange, self.blue = [
             MagicMock(spec=discord.VoiceChannel, id=i, guild=self.guild) for i in (12, 13, 14)]
         self.lobby.members = []
@@ -72,6 +73,30 @@ class MatchFlow(IsolatedAsyncioTestCase):
         self.assertEqual(match.state, MatchState.TEAM_SELECT)
         return match
 
+    async def test_my_queue_status_is_ephemeral_and_shows_position(self):
+        player = self.cog._make_queued_player(self.members[0])
+        self.assertTrue(self.cog.channels.join(10, player)[0])
+        panel = QueuePanelView(self.cog, 10)
+        interaction = self.click(self.members[0], self.queue)
+
+        await panel.children[2].callback(interaction)
+
+        sent = interaction.response.send_message.await_args
+        self.assertTrue(sent.kwargs["ephemeral"])
+        self.assertIn("#1 of 6", sent.kwargs["embed"].description)
+        self.assertIn("MMR", sent.kwargs["embed"].description)
+
+    async def test_normal_queue_join_confirms_privately_without_public_chat(self):
+        panel = QueuePanelView(self.cog, 10)
+        interaction = self.click(self.members[0], self.queue)
+
+        await panel.children[0].callback(interaction)
+
+        sent = interaction.response.send_message.await_args
+        self.assertTrue(sent.kwargs["ephemeral"])
+        self.assertIn("#1 of 6", sent.args[0])
+        self.queue.send.assert_not_awaited()
+
     async def choose_balance(self):
         vote = self.chat.send.await_args.kwargs["view"]
         for member in self.members[:4]:
@@ -92,6 +117,30 @@ class MatchFlow(IsolatedAsyncioTestCase):
             view = call.kwargs["view"]
             self.assertTrue(await view.interaction_check(self.click(self.members[0], self.chat)))
             self.assertFalse(await view.interaction_check(self.click(self.members[0], self.queue)))
+
+    async def test_voice_events_refresh_lobby_roster_and_close_old_controls(self):
+        panel = QueuePanelView(self.cog, 10)
+        for member in self.members:
+            await panel.children[0].callback(self.click(member, self.queue))
+        message = self.chat.get_partial_message.return_value
+
+        first = self.members[0]
+        first.voice.channel = self.lobby
+        self.lobby.members.append(first)
+        await self.cog.on_voice_state_update(first, Mock(channel=None), first.voice)
+
+        partial_update = message.edit.await_args
+        self.assertIn("**1/6** players ready", partial_update.kwargs["embed"].description)
+        self.assertIsNotNone(partial_update.kwargs["view"])
+
+        for member in self.members[1:]:
+            member.voice.channel = self.lobby
+            self.lobby.members.append(member)
+            await self.cog.on_voice_state_update(member, Mock(channel=None), member.voice)
+
+        final_update = message.edit.await_args
+        self.assertIn("**6/6** players ready", final_update.kwargs["embed"].description)
+        self.assertIsNone(final_update.kwargs["view"])
 
     async def test_vote_deadline_survives_changes_and_closes_on_majority(self):
         await self.ready()
