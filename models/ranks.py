@@ -25,6 +25,7 @@ PROMOTION_ORDER: list[Rank] = [Rank.E, Rank.D, Rank.C, Rank.B, Rank.A]
 
 AUTO_PROMO_MMR = 150
 AUTO_DEMOTE_MMR = 150
+PROMOTION_TRIAL_VOTES_REQUIRED = 3
 
 RANK_RULES_TEXT = """**6 MANS RANKS**
 
@@ -34,8 +35,13 @@ RANK_RULES_TEXT = """**6 MANS RANKS**
 **1200-1399** - @Rank D
 **Below 1200** - @Rank E
 
+**RLCS CLASSIFICATIONS**
+
+* **S** — Consistent Top 8 or one Top 4 (assigned by staff)
+* **X** — Consistent Top 12 or one Top 8 (assigned by staff)
+
 Rank checks are only allowed **once**.
-The only way to go up (or down) is to play 6-mans.
+Playing 6-mans changes your MMR and advances or demotes your A–E rank. Promotion trials use peer votes; S/X are assigned by staff.
 
 **AUTO PROMOTION & DEMOTION**
 

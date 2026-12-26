@@ -1,0 +1,153 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from models.mmr import calculate_mmr_delta, team_average_mmr
+from models.achievements import unlocked_achievements
+from models.match_history import MatchHistoryStore, MatchResult
+from models.player_store import PlayerProfile, PlayerStore
+from models.promotion import check_promotion_status, leaderboard_position
+from models.ranks import (
+    Rank,
+    auto_demote_threshold,
+    auto_promo_threshold,
+    mmr_to_rank,
+)
+
+
+class RankCalculationTests(unittest.TestCase):
+    def test_rank_boundaries(self):
+        self.assertEqual(mmr_to_rank(1199), Rank.E)
+        self.assertEqual(mmr_to_rank(1200), Rank.D)
+        self.assertEqual(mmr_to_rank(1399), Rank.D)
+        self.assertEqual(mmr_to_rank(1400), Rank.C)
+        self.assertEqual(mmr_to_rank(1600), Rank.B)
+        self.assertEqual(mmr_to_rank(1800), Rank.A)
+
+    def test_mmr_change_caps_and_team_strength(self):
+        self.assertEqual(calculate_mmr_delta(True, 1000, 1200), 13)
+        self.assertEqual(calculate_mmr_delta(True, 1200, 1000), 7)
+        self.assertEqual(calculate_mmr_delta(False, 1000, 1200), 7)
+        self.assertEqual(calculate_mmr_delta(False, 1200, 1000), 13)
+        self.assertEqual(calculate_mmr_delta(True, 1000, 1000), 10)
+
+    def test_team_average_handles_empty_and_multiple_players(self):
+        self.assertEqual(team_average_mmr([], {}), 0.0)
+        self.assertEqual(team_average_mmr([1, 2, 3], {1: 900, 2: 1000, 3: 1100}), 1000)
+
+    def test_existing_promotion_thresholds(self):
+        self.assertEqual(auto_promo_threshold(Rank.E), 1150)
+        self.assertEqual(auto_demote_threshold(Rank.D), 1050)
+
+
+class PlayerProgressionTests(unittest.TestCase):
+    def setUp(self):
+        self.tempdir = tempfile.TemporaryDirectory()
+        self.path = Path(self.tempdir.name) / "players.json"
+        self.store = PlayerStore(self.path)
+
+    def tearDown(self):
+        self.tempdir.cleanup()
+
+    def test_record_game_tracks_peak_career_and_season(self):
+        self.store.rank_check(1, 1200, Rank.D)
+        profile = self.store.record_game(1, True, mmr_delta=13)
+        self.assertEqual(profile.effective_mmr, 1213)
+        self.assertEqual(profile.peak_mmr, 1213)
+        self.assertEqual((profile.career_games, profile.career_wins, profile.career_losses), (1, 1, 0))
+        self.assertEqual((profile.season_games, profile.season_wins, profile.season_losses), (1, 1, 0))
+
+    def test_peak_persists_and_legacy_profiles_migrate(self):
+        self.path.write_text(json.dumps({"5": {"rank": "C", "scrim_mmr": 1450, "games_played": 9, "wins": 5, "losses": 4}}), encoding="utf-8")
+        migrated = PlayerStore(self.path).get(5)
+        self.assertEqual(migrated.peak_mmr, 1450)
+        self.assertEqual(migrated.career_games, 9)
+        self.assertEqual(migrated.career_wins, 5)
+        PlayerStore(self.path).set_mmr(5, 1300)
+        reloaded = PlayerStore(self.path).get(5)
+        self.assertEqual(reloaded.peak_mmr, 1450)
+
+    def test_auto_promotion_and_demotion_keep_mmr_rules(self):
+        self.store.rank_check(10, 1150, Rank.E)
+        self.assertEqual(self.store.try_auto_promote(10), Rank.D)
+        self.assertEqual(self.store.get(10).effective_mmr, 1200)
+        self.store.set_mmr(10, 1050)
+        self.assertEqual(self.store.try_auto_demote(10), Rank.E)
+        self.assertEqual(self.store.get(10).effective_mmr, 1050)
+
+    def test_rlcs_classification_does_not_change_mmr_ladder(self):
+        self.store.set_rank(12, Rank.D)
+        self.assertEqual(self.store.get(12).effective_mmr, 1200)
+        self.store.set_rank(12, Rank.S)
+        self.assertEqual(self.store.get(12).rank, Rank.S)
+        self.assertEqual(self.store.get(12).effective_mmr, 1200)
+        self.store.set_mmr(12, 1550)
+        self.assertEqual(self.store.get(12).rank, Rank.S)
+        self.assertEqual(self.store.get(12).effective_mmr, 1550)
+
+    def test_rank_positions_and_trial_eligibility(self):
+        self.store.set_rank(1, Rank.D)
+        self.store.set_rank(2, Rank.D)
+        self.store.set_mmr(1, 1300)
+        self.store.set_mmr(2, 1250)
+        self.store.get(1).games_played = 7
+        self.assertEqual(leaderboard_position(self.store, self.store.get(1)), 1)
+        self.assertTrue(self.store.can_earn_trial(1, 1))
+        self.assertTrue(check_promotion_status(self.store, self.store.get(1)).reason)
+
+    def test_trial_votes_reject_self_duplicate_and_other_rank(self):
+        self.store.set_rank(1, Rank.D)
+        self.store.set_rank(2, Rank.D)
+        self.store.set_rank(3, Rank.C)
+        self.store.set_rank(4, Rank.D)
+        self.store.set_rank(6, Rank.D)
+        self.assertEqual(self.store.grant_trial(1), Rank.C)
+        self.assertFalse(self.store.cast_trial_vote(1, 1)[0])
+        self.assertFalse(self.store.cast_trial_vote(1, 3)[0])
+        self.assertEqual(self.store.cast_trial_vote(1, 2), (True, "Vote recorded (1/3)."))
+        self.assertFalse(self.store.cast_trial_vote(1, 2)[0])
+        self.assertEqual(self.store.cast_trial_vote(1, 4), (True, "Vote recorded (2/3)."))
+        self.assertEqual(self.store.cast_trial_vote(1, 5), (False, "Only players in the same rank can vote on this trial."))
+        self.assertEqual(self.store.cast_trial_vote(1, 6), (True, "Promotion trial passed."))
+        self.assertEqual(self.store.get(1).rank, Rank.C)
+
+    def test_snapshot_restore_is_exact(self):
+        self.store.rank_check(7, 1350, Rank.D)
+        self.store.record_game(7, False, mmr_delta=11)
+        before = self.store.snapshot(7)
+        self.store.record_game(7, True, mmr_delta=13)
+        self.store.try_auto_promote(7)
+        self.store.restore_snapshot(7, before)
+        self.assertEqual(self.store.snapshot(7), before)
+
+    def test_trial_and_votes_survive_restart(self):
+        self.store.set_rank(20, Rank.D)
+        self.store.set_rank(21, Rank.D)
+        self.store.grant_trial(20)
+        self.store.cast_trial_vote(20, 21)
+        restored = PlayerStore(self.path).get(20)
+        self.assertEqual(restored.trial_rank, Rank.C)
+        self.assertEqual(restored.trial_votes, {21})
+
+    def test_achievements_are_derived_from_profile_stats(self):
+        profile = PlayerProfile(user_id=22, rank=Rank.A, career_games=100, career_wins=50, current_streak=5, peak_mmr=1800)
+        names = {achievement.name for achievement in unlocked_achievements(profile)}
+        self.assertEqual(names, {"First Win", "Double Digits", "Veteran Winner", "Centurion", "On a Roll", "Grand Champion"})
+
+    def test_player_match_history_filters_and_persists_removal(self):
+        history_path = Path(self.tempdir.name) / "matches.json"
+        history = MatchHistoryStore(history_path)
+        history.add_result(MatchResult("m1", 1, 2, "ORANGE", 3, 1, [{"user_id": 30, "won": True, "delta": 10}]))
+        history.add_result(MatchResult("m2", 1, 2, "BLUE", 0, 3, [{"user_id": 31, "won": True, "delta": 10}]))
+        self.assertEqual([r["match_id"] for r in history.player_results(30)], ["m1"])
+        self.assertFalse(history.has_later_player_results("m1"))
+        history.add_result(MatchResult("m3", 1, 2, "BLUE", 0, 3, [{"user_id": 30, "won": False, "delta": 10}]))
+        self.assertTrue(history.has_later_player_results("m1"))
+        self.assertEqual(history.recent_results(0), [])
+        history.remove_result("m1")
+        self.assertIsNone(MatchHistoryStore(history_path).get_result("m1"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -3,6 +3,7 @@ import discord
 from models.match import ActiveMatch, TeamSide
 from models.player_store import PlayerProfile, PlayerStore
 from models.promotion import PromotionStatus
+from models.seasons import season_values
 from services.scrim_channels import format_team_list
 
 FOOTER_TEXT = "Made by kayvee | SSA 6 Mans"
@@ -179,6 +180,7 @@ def rank_card_embed(
     )
     embed.set_thumbnail(url=user.display_avatar.url)
     embed.add_field(name="📈 MMR", value=f"**{profile.effective_mmr}**", inline=True)
+    embed.add_field(name="🏔️ Peak MMR", value=f"**{profile.peak_mmr}**", inline=True)
     embed.add_field(name="🏆 Leaderboard", value=f"**#{position}**" if position else "Unranked", inline=True)
     embed.add_field(name="🔥 Streak", value=f"**{_streak_text(profile)}**", inline=True)
     embed.add_field(name="📊 Record", value=f"**{profile.wins}W — {profile.losses}L**", inline=True)
@@ -187,6 +189,13 @@ def rank_card_embed(
     checked = f"{profile.checked_mmr} MMR" if profile.rank_checked else "Manual / unset"
     embed.add_field(name="📋 Rank Check", value=checked, inline=True)
     embed.add_field(name="📊 Net Games", value=f"**{profile.net_games:+d}**", inline=True)
+    games, wins, losses, delta = season_values(profile)
+    embed.add_field(name="📅 Season", value=f"**{wins}W–{losses}L** · {delta:+d} MMR · {games} games", inline=False)
+    embed.add_field(
+        name="📚 Career",
+        value=f"**{profile.career_wins}W–{profile.career_losses}L** · {profile.career_games} games",
+        inline=False,
+    )
     _apply_footer(embed)
     return embed
 
