@@ -3,7 +3,7 @@ import unittest
 from models.match import ActiveMatch, TeamSide
 from models.queue import QueuedPlayer
 from models.ranks import Rank
-from services.embeds import team_vote_embed
+from services.embeds import team_vote_embed, winner_vote_embed
 from services.team_formation import (
     choose_team_side,
     fill_remaining_slots,
@@ -14,6 +14,19 @@ from services.team_formation import (
 class SideTests(unittest.TestCase):
     def setUp(self):
         self.m = ActiveMatch("match", 1, [QueuedPlayer(i, str(i), Rank.A) for i in range(6)])
+
+    def test_vote_totals_and_progress_follow_changed_votes(self):
+        self.m.team_votes = {0: "balance", 1: "balance", 2: "choose"}
+        card = team_vote_embed(self.m)
+        self.assertIn("3/6 voted", card.title)
+        self.assertIn("**2 / 4**  `■■□□`", card.fields[0].value)
+        self.m.winner_votes = {0: TeamSide.BLUE, 1: TeamSide.ORANGE}
+        self.m.winner_votes[1] = TeamSide.BLUE
+        result = winner_vote_embed(self.m, 4)
+        self.assertIn("2/6 voted", result.title)
+        self.assertIn("**Orange**  **0 / 4**", result.description)
+        self.assertIn("**Blue**  **2 / 4**", result.description)
+        self.assertNotIn("Series score", result.description)
 
     def test_majority(self):
         self.m.team_votes = dict.fromkeys(range(3), "choose")
