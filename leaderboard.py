@@ -11,7 +11,7 @@ from discord.ext import commands
 
 from models.player_store import PlayerProfile
 from models.ranks import Rank
-from models.seasons import season_values
+from models.seasons import current_season_key
 from services.channel_policy import ChannelRestrictedViewMixin
 from services.embeds import FOOTER_TEXT
 from services.leaderboard_drawer import render as render_leaderboard
@@ -22,7 +22,7 @@ PER_PAGE = 10
 MEDAL = {1: "\U0001f947", 2: "\U0001f948", 3: "\U0001f949"}
 STAT_LABELS = {
     "mmr": "MMR", "wins": "Wins", "winrate": "Win Rate %", "streak": "Streak",
-    "season_mmr": "Season MMR",
+    "peak_mmr": "Peak MMR",
 }
 
 
@@ -73,6 +73,12 @@ def _win_rate(profile: PlayerProfile) -> float:
     return 100 * profile.wins / games if games else 0.0
 
 
+def _season_peak(profile: PlayerProfile) -> int:
+    if profile.season_key != current_season_key():
+        return profile.effective_mmr
+    return max(profile.season_peak_mmr, profile.effective_mmr)
+
+
 def _metric_value(profile: PlayerProfile, stat: str) -> str:
     if stat == "wins":
         return str(profile.wins)
@@ -81,9 +87,8 @@ def _metric_value(profile: PlayerProfile, stat: str) -> str:
     if stat == "streak":
         streak = profile.current_streak
         return f"W{streak}" if streak > 0 else f"L{-streak}" if streak < 0 else "0"
-    if stat == "season_mmr":
-        games, wins, _, delta = season_values(profile)
-        return f"{delta:+d} season MMR"
+    if stat == "peak_mmr":
+        return str(_season_peak(profile))
     return str(profile.effective_mmr)
 
 
@@ -94,6 +99,8 @@ def _leaderboard_embed(rank_value: str, profiles: list[PlayerProfile], page: int
         description=f"**Sorted by {metric}**  ·  Page {page} of {total_pages}\n{len(profiles)} players shown",
         color=0x5865F2,
     )
+    if stat == "peak_mmr":
+        embed.description += f" · Season {current_season_key()}"
     embed.set_image(url="attachment://leaderboard.png")
     embed.set_footer(text=f"{FOOTER_TEXT}  ·  Use the menus to change sort or page")
     return embed
@@ -121,9 +128,8 @@ def _sort_key(stat: str):
             return (-_win_rate(p), -p.effective_mmr, p.user_id)
         if stat == "streak":
             return (-p.current_streak, -p.effective_mmr, p.user_id)
-        if stat == "season_mmr":
-            _, wins, _, delta = season_values(p)
-            return (-delta, -wins, p.user_id)
+        if stat == "peak_mmr":
+            return (-_season_peak(p), -p.effective_mmr, p.user_id)
         return (-p.effective_mmr, -p.wins, p.user_id)
     return key
 
@@ -166,10 +172,8 @@ def _build_leaderboard_text(
         elif p.current_streak < 0:
             streak_str = f"\U0001f480{abs(p.current_streak)}"
 
-        _, season_wins, season_losses, season_delta = season_values(p)
-        seasonal = f" `{season_wins}-{season_losses} {season_delta:+d}`" if stat == "season_mmr" else ""
         lines.append(
-            f"{medal} `{rank_str:<3}` {arrow} `{name:<18}` `{mmr} MMR` `{record:<5}`{seasonal} {streak_str}"
+            f"{medal} `{rank_str:<3}` {arrow} `{name:<18}` `{mmr} MMR` `{record:<5}` {streak_str}"
         )
 
     _save_state(state)

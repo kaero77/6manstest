@@ -39,7 +39,8 @@ class LeaderboardUiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(_metric_value(self.profile, "mmr"), "1234")
         self.assertEqual(_metric_value(self.profile, "wins"), "6")
         self.assertEqual(_metric_value(self.profile, "winrate"), "60%")
-        self.assertEqual(_metric_value(self.profile, "season_mmr"), "+24 season MMR")
+        self.assertEqual(_metric_value(self.profile, "peak_mmr"), "1234")
+        self.assertEqual(list(STAT_LABELS.values()), ["MMR", "Wins", "Win Rate %", "Streak", "Peak MMR"])
         self.assertNotIn("season_winrate", STAT_LABELS)
 
     def test_perfect_record_and_streak_directions(self):
@@ -52,9 +53,17 @@ class LeaderboardUiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(_metric_value(player, "winrate"), "66.7%")
         self.assertEqual(_metric_value(player, "streak"), "L2")
 
+    def test_peak_order_ignores_lifetime_high_and_old_season(self):
+        self.profile.season_peak_mmr = 1350
+        other = PlayerProfile(user_id=7, rank=Rank.D, scrim_mmr=1300, peak_mmr=1900,
+                              season_key="2020-Q1", season_peak_mmr=1800)
+        players = sorted([other, self.profile], key=_sort_key("peak_mmr"))
+        self.assertEqual([_metric_value(p, "peak_mmr") for p in players], ["1350", "1300"])
+
     def test_embed_shows_sort_and_page_context_without_duplicate_rows(self):
-        embed = _leaderboard_embed("D", [self.profile], 2, 3, "season_mmr")
-        self.assertIn("**Sorted by Season MMR**", embed.description)
+        embed = _leaderboard_embed("D", [self.profile], 2, 3, "peak_mmr")
+        self.assertIn("**Sorted by Peak MMR**", embed.description)
+        self.assertIn(current_season_key(), embed.description)
         self.assertIn("Page 2 of 3", embed.description)
         self.assertNotIn("<@42>", embed.description)
         self.assertIn("menus to change sort or page", embed.footer.text)
