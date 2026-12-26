@@ -241,3 +241,19 @@ class Results(unittest.IsolatedAsyncioTestCase):
         await self.cog._finalize_match_winner(self.i.guild, self.m, TeamSide.BLUE)
         self.assertEqual(self.m.state, MatchState.DISPUTED)
         self.assertTrue(all(self.cog.store.get(i).career_games == 0 for i in range(6)))
+
+    async def test_revert_restores_streak_and_season_after_promotion(self):
+        self.prepare_game()
+        self.i.user.id = self.i.guild.owner_id = 7
+        self.i.response.defer = AsyncMock()
+        self.i.followup.send = AsyncMock()
+        self.cog._apply_rank_role = AsyncMock()
+        self.cog.store.rank_check(4, 1149, Rank.E)
+        before = self.cog.store.snapshot(4)
+        await self.cog._finalize_match_winner(self.i.guild, self.m, TeamSide.BLUE)
+        promoted = PlayerStore(self.cog.store.path).get(4)
+        self.assertEqual(promoted.rank, Rank.D)
+        self.assertEqual(promoted.season_mmr_delta, 51)
+        self.assertEqual(promoted.best_win_streak, 1)
+        await self.cog.revertmatch.callback(self.cog, self.i, "game")
+        self.assertEqual(PlayerStore(self.cog.store.path).snapshot(4), before)
