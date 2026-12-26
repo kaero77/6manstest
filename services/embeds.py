@@ -1,6 +1,6 @@
 import discord
 
-from models.match import SERIES_WINS_TO_TAKE, ActiveMatch, TeamSide
+from models.match import ActiveMatch, TeamSide
 from models.player_store import PlayerProfile, PlayerStore
 from models.promotion import PromotionStatus
 from models.seasons import season_values
@@ -96,15 +96,16 @@ def team_vote_embed(match: ActiveMatch, *, deadline: int | None = None, outcome:
     if outcome:
         status = f"**Voting closed** · {outcome}"
     elif deadline is not None:
-        status += f"\n⏳ Voting ends <t:{deadline}:R>. Without a majority, teams are randomized."
+        status = (f"**60-second vote** · Closes at <t:{deadline}:T>\n"
+                  "Majority wins. Without a majority, teams are randomized.")
     embed = discord.Embed(
         title="🗳️ Team Selection Vote",
         description=(
-            f"Match `{match.match_id}`\n\n"
-            f"{player_list}\n\n"
-            f"{status}"
+            f"{status}\n\n"
+            f"Match `{match.match_id}`\n"
+            f"{player_list}"
         ),
-        color=COLOR_CHARCOAL,
+        color=COLOR_ORANGE if deadline and not outcome else COLOR_CHARCOAL,
     )
     embed.add_field(
         name=f"⚖️ Balance Teams ({counts['balance']})",
@@ -175,12 +176,11 @@ def winner_vote_embed(match, votes_required: int) -> discord.Embed:
     blue_voters_text = " ".join(f"<@{uid}>" for uid in blue_voters) or "None"
 
     embed = discord.Embed(
-        title=f"🏆 Series Game {len(match.game_winners) + 1} Vote",
+        title="🏆 Who won the series?",
         description=(
             f"Match ID: `{match.match_id}`\n"
-            f"Best of 5 · Series score: 🟧 **{match.orange_score}** – **{match.blue_score}** 🟦\n"
-            f"Votes needed: **{votes_required}**\n"
-            f"First team to **{SERIES_WINS_TO_TAKE}** game wins takes the series. MMR is applied once after the series."
+            "Vote once for the overall winner when the series ends.\n"
+            f"**{votes_required} matching votes** confirm the result and apply MMR."
         ),
         color=COLOR_CHARCOAL,
     )
@@ -254,10 +254,7 @@ def build_match_results_embeds(
 
     embed = discord.Embed(
         title=f"🏁 Series Complete · Scrim #{match.match_number}",
-        description=(
-            f"{winner_emoji} **{winner.value.title()} wins the series**  ·  "
-            f"**{match.orange_score}–{match.blue_score}**"
-        ),
+        description=f"{winner_emoji} **{winner.value.title()} wins the series**",
         color=COLOR_ORANGE if winner == TeamSide.ORANGE else COLOR_BLURPLE,
     )
     embed.add_field(name=f"🏆 Winners · {winner.value.title()}", value=rows(winners, "Winners"), inline=False)

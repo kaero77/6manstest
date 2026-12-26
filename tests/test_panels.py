@@ -17,6 +17,7 @@ class Panels(unittest.IsolatedAsyncioTestCase):
         cog.guild_store.get_ping_button.return_value = {"role_id": 42}
         self.channel = MagicMock(spec=discord.TextChannel)
         self.channel.id = 10
+        self.channel.last_message_id = None
         self.channel.guild.id = 20
         cog.bot.get_channel.return_value = self.channel
         self.old = self.channel.get_partial_message.return_value
@@ -41,6 +42,37 @@ class Panels(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(view.is_persistent())
         self.assertEqual(len(view.children), 3)
         self.assertIn("scrim:ping:10", [b.custom_id for b in view.children])
+
+    async def test_result_and_chat_burst_moves_panel_once_without_loop(self):
+        from cogs.scrim import ScrimCog
+        cog = self.manager.cog
+        cog.queue_manager = self.manager
+        cog.bot.user.id = 100
+        self.rows[10] = (20, 10, 25)
+        messages = [Mock(channel=self.channel, id=i, author=Mock(id=100 if i != 28 else 200),
+                         components=[]) for i in (27, 28, 30)]
+        with patch("cogs.scrim.asyncio.sleep", new_callable=AsyncMock):
+            await asyncio.gather(*(ScrimCog.on_message(cog, msg) for msg in messages))
+            await ScrimCog.on_message(cog, Mock(channel=self.channel, id=31))
+            panel = Mock(channel=self.channel, id=32, author=cog.bot.user,
+                         components=[Mock(children=[Mock(custom_id="scrim:queue:join:10")])])
+            await ScrimCog.on_message(cog, panel)
+        self.channel.send.assert_awaited_once()
+        self.old.delete.assert_awaited_once()
+        self.assertEqual(self.rows[10][2], 31)
+
+    async def test_message_does_not_create_unconfigured_panel(self):
+        self.assertFalse(await self.manager.refresh_panel(10, after_message_id=30))
+        self.channel.send.assert_not_awaited()
+
+    async def test_refresh_moves_buried_panel_but_edits_latest_in_place(self):
+        self.rows[10] = (20, 10, 25)
+        self.channel.last_message_id = 30
+        await self.manager.refresh_panel(10)
+        self.channel.last_message_id = 31
+        await self.manager.refresh_panel(10)
+        self.channel.send.assert_awaited_once()
+        self.old.edit.assert_awaited_once()
 
     async def test_transient_edit_failure_preserves_message(self):
         self.rows[10] = (20, 10, 30)

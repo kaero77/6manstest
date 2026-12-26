@@ -47,17 +47,37 @@ class Results(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.m.winner_votes)
         self.cog._finalize_match_winner.assert_not_awaited()
 
+    async def test_one_ballot_per_player_can_change_before_majority(self):
+        for uid in (0, 1, 2, 2):
+            self.i.user.id = uid
+            await self.cog.handle_winner_vote(self.i, "game", TeamSide.BLUE)
+        self.assertEqual(self.m.blue_vote_count(), 3)
+        await self.cog.handle_winner_vote(self.i, "game", TeamSide.ORANGE)
+        self.assertEqual(self.m.blue_vote_count(), 2)
+        self.assertEqual(self.m.orange_vote_count(), 1)
+        self.cog._finalize_match_winner.assert_not_awaited()
+
     async def test_duplicate_result(self):
         self.m.winner_votes = dict.fromkeys(range(3), TeamSide.BLUE)
-        self.m.orange_score = 2
-        self.m.blue_score = 2
-        self.m.game_winners = [TeamSide.ORANGE, TeamSide.BLUE, TeamSide.ORANGE, TeamSide.BLUE]
         self.i.user.id = 3
         async def delay(**kwargs):
             await asyncio.sleep(0)
         self.i.response.edit_message.side_effect = delay
         await asyncio.gather(*(self.cog.handle_winner_vote(self.i, "game", TeamSide.BLUE) for _ in range(2)))
         self.cog._finalize_match_winner.assert_awaited_once()
+
+    async def test_two_deciding_players_finalize_only_once(self):
+        self.m.winner_votes = dict.fromkeys(range(3), TeamSide.ORANGE)
+        other = MagicMock(user=MagicMock(id=4), channel=self.i.channel, guild=self.i.guild)
+        other.response.send_message = AsyncMock()
+        other.response.edit_message = AsyncMock()
+        self.i.user.id = 3
+        async def delay(**kwargs):
+            await asyncio.sleep(0)
+        self.i.response.edit_message.side_effect = delay
+        await asyncio.gather(*(self.cog.handle_winner_vote(i, "game", TeamSide.ORANGE)
+                               for i in (self.i, other)))
+        self.cog._finalize_match_winner.assert_awaited_once_with(self.i.guild, self.m, TeamSide.ORANGE)
 
     async def test_controls_and_threshold(self):
         self.assertTrue(WinnerVoteView(self.cog, "game").is_persistent())
