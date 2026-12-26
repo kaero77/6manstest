@@ -183,3 +183,61 @@ class Results(unittest.IsolatedAsyncioTestCase):
         restored = PlayerStore(self.cog.store.path).get(entry["user_id"])
         self.assertEqual(restored.effective_mmr, 2)
         self.assertEqual(restored.career_games, 0)
+
+    async def test_interrupted_player_save_can_retry_once(self):
+        from unittest.mock import patch
+        self.prepare_game()
+        store = self.cog.store
+        before = [store.snapshot(i) for i in range(6)]
+        real_save = store._save
+        calls = 0
+
+        def interrupt():
+            nonlocal calls
+            calls += 1
+            if calls == 3:
+                raise OSError("interrupted")
+            real_save()
+
+        with patch.object(store, "_save", side_effect=interrupt), self.assertLogs(level="ERROR"):
+            await self.cog._finalize_match_winner(self.i.guild, self.m, TeamSide.BLUE)
+        self.assertEqual(self.m.state, MatchState.DISPUTED)
+        recovered = PlayerStore(store.path)
+        self.assertEqual([recovered.snapshot(i) for i in range(6)], before)
+        await self.cog._finalize_match_winner(self.i.guild, self.m, TeamSide.BLUE, forced=True)
+        await self.cog._finalize_match_winner(self.i.guild, self.m, TeamSide.BLUE, forced=True)
+        self.assertTrue(all(store.get(i).career_games == 1 for i in range(6)))
+        self.assertEqual(len(self.cog.match_history.recent_results()), 1)
+
+    async def test_interrupted_history_save_restores_both_stores(self):
+        from unittest.mock import patch
+        self.prepare_game()
+        history = self.cog.match_history
+        original = history._save
+        def interrupt_once():
+            original()
+            if history.get_result("game"):
+                raise OSError("busy")
+        with patch.object(history, "_save", side_effect=interrupt_once), self.assertLogs(level="ERROR"):
+            await self.cog._finalize_match_winner(self.i.guild, self.m, TeamSide.BLUE)
+        self.assertIsNone(history.get_result("game"))
+        self.assertIsNone(MatchHistoryStore(history.path).get_result("game"))
+        self.assertTrue(all(self.cog.store.get(i).career_games == 0 for i in range(6)))
+        self.assertEqual(self.m.state, MatchState.DISPUTED)
+
+    async def test_persistent_storage_failure_blocks_repeat_awards(self):
+        from unittest.mock import patch
+        self.prepare_game()
+        with patch.object(self.cog.store, "_save", side_effect=OSError("full")), self.assertLogs(level="ERROR"):
+            await self.cog._finalize_match_winner(self.i.guild, self.m, TeamSide.BLUE)
+        await self.cog._finalize_match_winner(self.i.guild, self.m, TeamSide.BLUE, forced=True)
+        self.assertEqual(self.m.state, MatchState.SAVE_FAILED)
+        self.assertTrue(self.cog.channels.user_in_active_match(0))
+        self.assertFalse(self.cog.match_history.recent_results())
+
+    async def test_duplicates_on_roster_do_not_award_points(self):
+        self.prepare_game()
+        self.m.team_blue[1] = self.m.team_orange[0]
+        await self.cog._finalize_match_winner(self.i.guild, self.m, TeamSide.BLUE)
+        self.assertEqual(self.m.state, MatchState.DISPUTED)
+        self.assertTrue(all(self.cog.store.get(i).career_games == 0 for i in range(6)))

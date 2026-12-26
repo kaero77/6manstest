@@ -474,18 +474,10 @@ class ScrimCog(commands.Cog):
         match.state = MatchState.DONE
         await self._refresh_panel(lobby_id)
 
-    async def _finalize_match_winner(
-        self,
-        guild: discord.Guild,
-        match: ActiveMatch,
-        winner: TeamSide,
-        *,
-        forced: bool = False,
-    ) -> str:
-        match.state = MatchState.FINALIZING
+    def _record_result(self, guild, match, winner, pre_profiles):
+        """Write through the shared ranking and history stores without yielding."""
         winners = match.team_orange if winner == TeamSide.ORANGE else match.team_blue
         losers = match.team_blue if winner == TeamSide.ORANGE else match.team_orange
-        pre_profiles = {p.user_id: self.store.snapshot(p.user_id) for p in match.players}
         pre_mmr = {uid: snapshot["scrim_mmr"] for uid, snapshot in pre_profiles.items()}
 
         winner_ids = [p.user_id for p in winners]
@@ -550,12 +542,80 @@ class ScrimCog(commands.Cog):
             players=player_records,
         ))
 
+        return pre_mmr, promotions, demotions, trials, promoted_ids | demoted_ids
+
+    def _undo_failed_result(self, match_id, snapshots) -> bool:
+        # The shared stores can mutate memory before a failed file write.
+        restored = True
+        for uid, snapshot in snapshots.items():
+            try:
+                self.store.restore_snapshot(uid, snapshot)
+            except OSError:
+                logging.exception("Could not restore player %s for %s", uid, match_id)
+                restored = False
+        if self.match_history.get_result(match_id) is not None:
+            try:
+                self.match_history.remove_result(match_id)
+            except OSError:
+                logging.exception("Could not restore history for %s", match_id)
+                restored = False
+        return restored
+
+    async def _report_result_problem(self, guild, match, reason):
+        message = f"Match {match.match_id}: {reason}"
+        for cid in (match.text_channel_id, match.lobby_channel_id):
+            channel = guild.get_channel(cid) if cid else None
+            if channel:
+                try:
+                    await channel.send(message)
+                except discord.HTTPException:
+                    logging.exception("Could not report result problem in %s", cid)
+        return message
+
+    async def _finalize_match_winner(
+        self,
+        guild: discord.Guild,
+        match: ActiveMatch,
+        winner: TeamSide,
+        *,
+        forced: bool = False,
+    ) -> str:
+        if self.channels.get_match(match.match_id) is not match:
+            return "This match is no longer active."
+        if match.state == MatchState.SAVE_FAILED:
+            return "Results locked pending manual reconciliation."
+        if self.match_history.get_result(match.match_id) is not None:
+            match.state = MatchState.DISPUTED
+            return await self._report_result_problem(guild, match, "Result ID already recorded. Staff review required.")
+
+        roster = match.team_orange + match.team_blue
+        roster_ids = {p.user_id for p in roster}
+        if (not roster or len(match.team_orange) != len(match.team_blue)
+                or len(roster) != len(match.players) or len(roster_ids) != len(roster)
+                or roster_ids != match.all_player_ids):
+            match.state = MatchState.DISPUTED
+            return await self._report_result_problem(guild, match, "Invalid teams. No stats recorded. Staff can cancel.")
+
+        match.state = MatchState.FINALIZING
+        snapshots = {p.user_id: self.store.snapshot(p.user_id) for p in match.players}
+        try:
+            pre_mmr, promotions, demotions, trials, changed_ranks = self._record_result(
+                guild, match, winner, snapshots)
+        except OSError:
+            logging.exception("Saving match %s failed", match.match_id)
+            if self._undo_failed_result(match.match_id, snapshots):
+                match.state = MatchState.DISPUTED
+                reason = "Save failed. Stats restored. Staff can retry with /forceend after checking storage."
+            else:
+                match.state = MatchState.SAVE_FAILED
+                reason = "Storage failure. Recovery incomplete. Results locked pending manual reconciliation."
+            return await self._report_result_problem(guild, match, reason)
+
         self._cancel_timeout(match.match_id)
         role_notifications = []
         try:
             result_embeds = build_match_results_embeds(guild, match, winner, self.store, pre_mmr)
 
-            changed_ranks = promoted_ids | demoted_ids
             for player in match.players:
                 uid = player.user_id
                 try:
@@ -1174,6 +1234,9 @@ class ScrimCog(commands.Cog):
         try:
             if self.channels.get_match(match.match_id) is not match:
                 await interaction.followup.send("That scrim already ended.", ephemeral=True)
+                return
+            if match.state == MatchState.SAVE_FAILED:
+                await interaction.followup.send("Storage recovery incomplete. Check player records and match history.", ephemeral=True)
                 return
             if match.state in (MatchState.FINALIZING, MatchState.ACTIVE):
                 await interaction.followup.send("Match setup or completion is in progress.", ephemeral=True)
