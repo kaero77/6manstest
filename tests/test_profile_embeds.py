@@ -26,5 +26,6 @@ class ProfileEmbedTests(unittest.TestCase):
         )
 
         self.assertIn("40 to go", embed.description)
-        self.assertIn("#3", next(field.value for field in embed.fields if field.name == "🏆 Leaderboard"))
-        self.assertEqual(next(field.value for field in embed.fields if field.name == "🏅 Best Win Streak"), "**6**")
+        self.assertIn("#3", next(field.value for field in embed.fields if field.name == "LEADERBOARD"))
+        self.assertIn("Best W6", next(field.value for field in embed.fields if field.name == "STREAK"))
+        self.assertEqual(embed.author.name, "SSA 6 MANS  •  PLAYER PROFILE")

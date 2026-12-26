@@ -1,7 +1,13 @@
 import unittest
 from unittest.mock import Mock, patch
 
-from leaderboard import STAT_LABELS, _leaderboard_embed, _leaderboard_file, _metric_value, _sort_key
+from leaderboard import (
+    STAT_LABELS,
+    _leaderboard_embed,
+    _leaderboard_file,
+    _metric_value,
+    _sort_key,
+)
 from models.player_store import PlayerProfile
 from models.ranks import Rank
 from models.seasons import current_season_key

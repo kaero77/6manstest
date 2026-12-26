@@ -13,11 +13,13 @@ class QueueUiTests(unittest.TestCase):
 
         embed = build_queue_embed(10, 6, [player])
 
-        self.assertIn("1/6 players queued", embed.description)
-        self.assertIn("#1", embed.fields[0].value)
-        self.assertIn("Rank C", embed.fields[0].value)
-        self.assertIn("1444 MMR", embed.fields[0].value)
+        self.assertIn("01/06 PLAYERS QUEUED", embed.description)
+        self.assertIn("01", embed.fields[0].value)
+        self.assertIn("Rank **C**", embed.fields[0].value)
+        self.assertIn("1,444 MMR", embed.fields[0].value)
         self.assertIn(f"<t:{int(joined_at.timestamp())}:R>", embed.fields[0].value)
+        self.assertEqual(embed.author.name, "SSA 6 MANS  •  MATCHMAKING")
+        self.assertIn("▰", embed.description)
 
     def test_personal_status_is_private_ready_and_handles_naive_legacy_timestamp(self):
         joined_at = datetime(2026, 12, 26, 20, 0, 0)

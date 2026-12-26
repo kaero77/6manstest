@@ -130,10 +130,10 @@ class MatchFlow(IsolatedAsyncioTestCase):
         self.assertEqual(match.private_match_name, "S000007")
         self.assertEqual(match.private_match_password, "S000007")
         embeds = [call.kwargs["embed"] for call in self.chat.send.await_args_list]
-        self.assertIn("Match Started", embeds[-3].title)
+        self.assertIn("Teams Locked", embeds[-3].title)
         self.assertIn("Private Match Info", embeds[-2].title)
         self.assertEqual(embeds[-2].description.count("S000007"), 2)
-        self.assertIn("Who won the series", embeds[-1].title)
+        self.assertIn("Confirm the Match Result", embeds[-1].title)
         self.assertNotIn("S000007", str(self.queue.send.await_args_list))
 
     async def test_same_random_draw_across_three_live_queues(self):
@@ -177,7 +177,8 @@ class MatchFlow(IsolatedAsyncioTestCase):
         await self.cog.on_voice_state_update(first, Mock(channel=None), first.voice)
 
         partial_update = message.edit.await_args
-        self.assertIn("**1/6** players ready", partial_update.kwargs["embed"].description)
+        voice_status = next(field.value for field in partial_update.kwargs["embed"].fields if field.name == "VOICE CHECK")
+        self.assertIn("**1 / 6 checked in**", voice_status)
         self.assertIsNotNone(partial_update.kwargs["view"])
 
         for member in self.members[1:]:
@@ -186,7 +187,8 @@ class MatchFlow(IsolatedAsyncioTestCase):
             await self.cog.on_voice_state_update(member, Mock(channel=None), member.voice)
 
         final_update = message.edit.await_args
-        self.assertIn("**6/6** players ready", final_update.kwargs["embed"].description)
+        voice_status = next(field.value for field in final_update.kwargs["embed"].fields if field.name == "VOICE CHECK")
+        self.assertIn("**6 / 6 checked in**", voice_status)
         self.assertIsNone(final_update.kwargs["view"])
 
     async def test_vote_deadline_survives_changes_and_closes_on_majority(self):
@@ -194,13 +196,12 @@ class MatchFlow(IsolatedAsyncioTestCase):
         sent = self.chat.send.await_args.kwargs
         view = sent["view"]
         stamp = f"<t:{view.deadline}:R>"
-        self.assertTrue(sent["content"].startswith("# "))
-        self.assertIn(stamp, sent["content"])
+        self.assertNotIn("content", sent)
         self.assertIn(f"<t:{view.deadline}:T>", sent["embed"].description.splitlines()[0])
         click = self.click(self.members[0], self.chat)
         for button in (view.vote_captains, view.vote_randomize):
             await button.callback(click)
-            self.assertEqual(sent["content"], click.response.edit_message.await_args.kwargs["content"])
+            self.assertIn(stamp, click.response.edit_message.await_args.kwargs["embed"].description)
         for member in self.members[1:4]:
             click = self.click(member, self.chat)
             await view.vote_randomize.callback(click)
@@ -233,7 +234,7 @@ class MatchFlow(IsolatedAsyncioTestCase):
         for m in self.members:
             m.move_to.assert_awaited_once()
         result = self.chat.send.await_args.kwargs["view"]
-        self.assertIn("Who won the series", self.chat.send.await_args.kwargs["embed"].title)
+        self.assertIn("Confirm the Match Result", self.chat.send.await_args.kwargs["embed"].title)
         for m in self.members[:4]:
             await result.orange_won.callback(self.click(m, self.chat))
         self.assertEqual(match.state, MatchState.DONE)
