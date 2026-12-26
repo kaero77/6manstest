@@ -3,6 +3,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from models.json_storage import write_json_atomic
 from models.ranks import Rank
 
 
@@ -39,7 +40,12 @@ class GuildStore:
             else:
                 return
 
-        data = json.loads(load_path.read_text(encoding="utf-8"))
+        try:
+            data = json.loads(load_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError) as exc:
+            raise ValueError(f"Guild config at {load_path} is unreadable; preserve it and restore a backup") from exc
+        if not isinstance(data, dict):
+            raise TypeError(f"Guild config at {load_path} must be a JSON object; preserve it and restore a backup")
 
         # Migrate old single-server format.
         if "rank_roles" in data or "scrim_channels" in data:
@@ -68,7 +74,6 @@ class GuildStore:
         )
 
     def _save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
         payload = {}
         for guild_id, cfg in self._guilds.items():
             payload[str(guild_id)] = {
@@ -80,7 +85,7 @@ class GuildStore:
                 "channel_rank_links": {str(k): v for k, v in cfg.channel_rank_links.items()},
                 "ping_buttons": {str(k): v for k, v in cfg.ping_buttons.items()},
             }
-        self.path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        write_json_atomic(self.path, payload)
 
     def set_rank_role(self, guild_id: int, rank: Rank, role_id: int) -> None:
         self._config(guild_id).rank_roles[rank.value] = role_id

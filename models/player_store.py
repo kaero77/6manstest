@@ -1,10 +1,18 @@
 import json
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
-from models.ranks import Rank, RANK_MMR, auto_demote_threshold, auto_promo_threshold, next_rank, prev_rank
-from models.ranks import PROMOTION_TRIAL_VOTES_REQUIRED
+from models.json_storage import write_json_atomic
+from models.ranks import (
+    PROMOTION_TRIAL_VOTES_REQUIRED,
+    RANK_MMR,
+    Rank,
+    auto_demote_threshold,
+    auto_promo_threshold,
+    next_rank,
+    prev_rank,
+)
 from models.seasons import current_season_key
 
 
@@ -119,16 +127,20 @@ class PlayerStore:
     def _load(self) -> None:
         if not self.path.exists():
             return
-        data = json.loads(self.path.read_text(encoding="utf-8"))
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError) as exc:
+            raise ValueError(f"Player data at {self.path} is unreadable; preserve it and restore a backup") from exc
+        if not isinstance(data, dict):
+            raise TypeError(f"Player data at {self.path} must be a JSON object; preserve it and restore a backup")
         self._players = {
             int(uid): PlayerProfile.from_dict(int(uid), profile)
             for uid, profile in data.items()
         }
 
     def _save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
         payload = {str(uid): p.to_dict() for uid, p in self._players.items()}
-        self.path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        write_json_atomic(self.path, payload)
 
     def get(self, user_id: int) -> PlayerProfile:
         if user_id not in self._players:
@@ -143,7 +155,7 @@ class PlayerStore:
         profile.rank_checked = True
         profile.checked_mmr = mmr
         profile.scrim_mmr = mmr
-        profile.rank_checked_at = datetime.now(timezone.utc).isoformat()
+        profile.rank_checked_at = datetime.now(UTC).isoformat()
         profile.rank = rank
         profile.peak_mmr = max(profile.peak_mmr, mmr)
         profile.games_played = 0
