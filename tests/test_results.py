@@ -72,3 +72,27 @@ class Results(unittest.IsolatedAsyncioTestCase):
         records = self.cog.match_history.add_result.call_args.args[0].players
         self.assertEqual({row["user_id"] for row in records if row["won"]}, {3, 4, 5})
         self.assertFalse(self.cog.channels.all_active_matches())
+
+    async def test_staff_target_is_scoped_and_unambiguous(self):
+        self.m.text_channel_id = 20
+        other = ActiveMatch("other", 10, [], text_channel_id=21)
+        self.cog.channels.store_match(other)
+        self.assertIsNone(self.cog._staff_target(10, None)[0])
+        self.assertIs(self.cog._staff_target(10, "GAME")[0], self.m)
+        self.assertIs(self.cog._staff_target(21, None)[0], other)
+        self.assertIsNone(self.cog._staff_target(21, "game")[0])
+        self.assertIsNone(self.cog._staff_target(999, "game")[0])
+
+    async def test_force_end_does_not_retarget_during_defer(self):
+        from unittest.mock import Mock
+        self.i.channel_id = 10
+        self.i.followup.send = AsyncMock()
+
+        async def replace_match(**kwargs):
+            self.cog.channels.clear_match("game")
+            self.cog.channels.store_match(ActiveMatch("new", 10, [], state=MatchState.VOTING))
+
+        self.i.response.defer = AsyncMock(side_effect=replace_match)
+        await self.cog.force_end.callback(self.cog, self.i, Mock(value="blue"))
+        self.cog._finalize_match_winner.assert_not_awaited()
+        self.i.followup.send.assert_awaited_once()

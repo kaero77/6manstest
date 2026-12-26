@@ -994,6 +994,21 @@ class ScrimCog(commands.Cog):
         await interaction.response.send_message(f"Cleared {count} player(s).", ephemeral=True)
         await self._refresh_panel(interaction.channel_id)
 
+    def _staff_target(self, channel_id: int, match_id: str | None) -> tuple[ActiveMatch | None, str]:
+        # Resolve in the invoking channel before any Discord request can yield.
+        matches = self.channels.get_matches_for_channel(channel_id)
+        if not matches:
+            match = self.channels.find_match_in_channel(channel_id)
+            matches = [match] if match else []
+        if match_id is not None:
+            matches = [m for m in matches if m.match_id == match_id.strip().lower()]
+        if not matches:
+            return None, "No matching active scrim here."
+        if len(matches) > 1:
+            ids = ", ".join(f"`{m.match_id}`" for m in matches[:20])
+            return None, f"Several scrims are active. Specify match_id ({ids}) or use the match channel."
+        return matches[0], ""
+
     @app_commands.command(name="forceend", description="Force end the active scrim (admin)")
     @app_commands.choices(action=[
         app_commands.Choice(name="Cancel - no MMR change", value="cancel"),
@@ -1001,14 +1016,18 @@ class ScrimCog(commands.Cog):
         app_commands.Choice(name="Blue wins", value="blue"),
     ])
     @app_commands.default_permissions(manage_guild=True)
-    async def force_end(self, interaction: discord.Interaction, action: app_commands.Choice[str]) -> None:
+    async def force_end(self, interaction: discord.Interaction, action: app_commands.Choice[str],
+                        match_id: str | None = None) -> None:
         if interaction.guild is None:
             return
-        await interaction.response.defer()
+        match, error = self._staff_target(interaction.channel_id, match_id)
+        if match is None:
+            await interaction.response.send_message(error, ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
         try:
-            match = self.channels.find_match_in_channel(interaction.channel_id)
-            if match is None:
-                await interaction.followup.send("No active scrim found here.", ephemeral=True)
+            if self.channels.get_match(match.match_id) is not match:
+                await interaction.followup.send("That scrim already ended.", ephemeral=True)
                 return
             if match.state in (MatchState.FINALIZING, MatchState.ACTIVE):
                 await interaction.followup.send("Match setup or completion is in progress.", ephemeral=True)
@@ -1017,26 +1036,31 @@ class ScrimCog(commands.Cog):
                 await interaction.followup.send("Teams have not been finalized.", ephemeral=True)
                 return
             if action.value == "cancel":
-                await self._cancel_match(interaction.guild, match)
-                await interaction.followup.send(f"Scrim {match.match_id} cancelled.")
+                await self._cancel_waiting(interaction.guild, match, "Cancelled by staff.")
+                if interaction.channel_id != match.text_channel_id:
+                    await interaction.followup.send(f"Scrim {match.match_id} cancelled.")
                 return
             winner = TeamSide.ORANGE if action.value == "orange" else TeamSide.BLUE
             msg = await self._finalize_match_winner(interaction.guild, match, winner, forced=True)
-            await interaction.followup.send(msg)
+            if interaction.channel_id != match.text_channel_id:
+                await interaction.followup.send(msg)
         except Exception as e:
             await interaction.followup.send(f"Error: {e}", ephemeral=True)
             raise
 
     @app_commands.command(name="fixscrimaccess", description="Fix channel permissions for an active scrim (admin)")
     @app_commands.default_permissions(manage_guild=True)
-    async def fix_scrim_access(self, interaction: discord.Interaction) -> None:
+    async def fix_scrim_access(self, interaction: discord.Interaction, match_id: str | None = None) -> None:
         if interaction.guild is None:
+            return
+        match, error = self._staff_target(interaction.channel_id, match_id)
+        if match is None:
+            await interaction.response.send_message(error, ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True)
         try:
-            match = self.channels.find_match_in_channel(interaction.channel_id)
-            if match is None:
-                await interaction.followup.send("No active scrim found here.", ephemeral=True)
+            if self.channels.get_match(match.match_id) is not match:
+                await interaction.followup.send("That scrim already ended.", ephemeral=True)
                 return
             updated = await apply_scrim_permissions(interaction.guild, match)
             await interaction.followup.send(f"Permissions refreshed on {updated} channel(s).", ephemeral=True)
