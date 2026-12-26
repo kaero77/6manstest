@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING
 import discord
 
 from services.channel_policy import ChannelRestrictedViewMixin
-from services.embeds import FOOTER_TEXT
+from services.embeds import COLOR_BLURPLE, apply_branding
 
 if TYPE_CHECKING:
     from cogs.scrim import ScrimCog
@@ -12,32 +12,38 @@ if TYPE_CHECKING:
 
 def build_queue_embed(channel_id: int, queue_size: int, players: list, active_matches: int = 0) -> discord.Embed:
     filled = len(players)
-    bar = "".join("🟩" if i < filled else "⬛" for i in range(queue_size))
+    bar = "".join("▰" if i < filled else "▱" for i in range(queue_size))
+    state = "FULL · MATCH ROOM OPENING" if filled >= queue_size else "OPEN · JOIN TO PLAY"
     description = (
-        f"**{filled}/{queue_size} players queued**\n{bar}\n\n"
-        "Choose **Join Queue** to play. A private match room opens when all slots are filled."
+        f"**{filled:02}/{queue_size:02} PLAYERS QUEUED**  ·  {state}\n"
+        f"`{bar}`\n\n"
+        "Join to reserve your place. At full capacity, the bot opens a private match room automatically."
     )
     if active_matches:
-        description += f"\n\nActive matches from this channel: **{active_matches}**"
+        description += f"\n\n**LIVE MATCHES**  ·  {active_matches}"
 
     embed = discord.Embed(
-        title="🎮 6-Man Queue",
+        title="Matchmaking Queue",
         description=description,
-        color=discord.Color.blurple(),
+        color=COLOR_BLURPLE,
     )
     if players:
         embed.add_field(
-            name="👥 Players",
+            name="PLAYERS  ·  OLDEST FIRST",
             value="\n".join(
-                f"`#{i + 1}` <@{p.user_id}> · **Rank {p.rank.value}** · **{p.mmr} MMR** · "
-                f"waiting <t:{_joined_timestamp(p.joined_at)}:R>"
+                f"`{i + 1:02}`  <@{p.user_id}>\n"
+                f"↳ Rank **{p.rank.value}**  ·  **{p.mmr:,} MMR**  ·  <t:{_joined_timestamp(p.joined_at)}:R>"
                 for i, p in enumerate(players)
             ),
             inline=False,
         )
     else:
-        embed.add_field(name="👥 Players", value="No one is queued yet.", inline=False)
-    embed.set_footer(text=FOOTER_TEXT)
+        embed.add_field(
+            name="PLAYERS",
+            value="The queue is clear. Join when you’re ready to play.",
+            inline=False,
+        )
+    apply_branding(embed, "MATCHMAKING")
     return embed
 
 
@@ -60,8 +66,8 @@ def build_my_queue_embed(channel_id: int, queue_size: int, players: list, user_i
             f"Joined <t:{_joined_timestamp(player.joined_at)}:R>."
         )
         color = discord.Color.blurple()
-    embed = discord.Embed(title="📋 My Queue Status", description=description, color=color)
-    embed.set_footer(text=FOOTER_TEXT)
+    embed = discord.Embed(title="Your Queue Status", description=description, color=color)
+    apply_branding(embed, "MATCHMAKING")
     return embed
 
 
@@ -73,11 +79,13 @@ class QueuePanelView(ChannelRestrictedViewMixin, discord.ui.View):
         self.allowed_channel_id = cog.config.bot_channel_id
 
         join_btn = discord.ui.Button(
+            emoji="➕",
             label="Join Queue",
             style=discord.ButtonStyle.success,
             custom_id=f"scrim:queue:join:{channel_id}",
         )
         leave_btn = discord.ui.Button(
+            emoji="↩️",
             label="Leave Queue",
             style=discord.ButtonStyle.danger,
             custom_id=f"scrim:queue:leave:{channel_id}",
@@ -88,6 +96,7 @@ class QueuePanelView(ChannelRestrictedViewMixin, discord.ui.View):
         self.add_item(leave_btn)
 
         status_btn = discord.ui.Button(
+            emoji="🪪",
             label="My Queue Status",
             style=discord.ButtonStyle.secondary,
             custom_id=f"scrim:queue:status:{channel_id}",

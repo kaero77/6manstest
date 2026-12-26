@@ -20,7 +20,9 @@ class SideTests(unittest.TestCase):
         self.assertIsNone(self.m.get_winning_team_vote())
         self.m.team_votes[3] = "choose"
         self.assertEqual(self.m.get_winning_team_vote(), "choose")
-        self.assertIn("Choose sides (4)", [field.name for field in team_vote_embed(self.m).fields])
+        vote_embed = team_vote_embed(self.m)
+        self.assertIn("CHOOSE SIDES", next(field.value for field in vote_embed.fields if field.name == "TEAM FORMATS"))
+        self.assertEqual(vote_embed.author.name, "SSA 6 MANS  •  TEAM SELECTION")
 
     def test_capacity_membership_and_timeout(self):
         m = self.m

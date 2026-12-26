@@ -32,11 +32,11 @@ class LeaderboardDrawerTests(unittest.TestCase):
 
         output = Image.open(io.BytesIO(render(rows)))
 
-        self.assertEqual(output.size, (W, HEADER_H + len(rows) * ROW_H + 12))
+        self.assertEqual(output.size, (W, HEADER_H + len(rows) * ROW_H + 28))
 
     def test_empty_leaderboard_has_a_valid_compact_image(self):
         output = Image.open(io.BytesIO(render([])))
-        self.assertEqual(output.size, (W, HEADER_H + ROW_H + 12))
+        self.assertEqual(output.size, (W, HEADER_H + ROW_H + 28))
 
 
 if __name__ == "__main__":

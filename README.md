@@ -24,6 +24,8 @@ The runtime channel policy accepts bot commands and public messages in the singl
 
 Run `/setup queuepanel` in the configured bot channel to post a persistent **Join Queue** / **Leave Queue** / **My Queue Status** panel. The panel shows slots filled out of six, each player's rank and MMR, and a live relative join time. **My Queue Status** privately shows your queue position and wait. Joining and leaving gives private confirmation; routine joins no longer add a public chat message. The panel message ID and waiting queue roster are stored in the existing SQLite QueueManager database and restored after restart.
 
+Player-facing embeds use a shared SSA 6 Mans visual header, section labels, palette, and footer. Match, team selection, profile, and staff cards keep their next action and key stats near the top. The leaderboard uses circular player avatars, a highlighted top three, and aligned MMR and record columns.
+
 ## Match Flow
 
 1. **6 players join** the queue (button or `/join`)

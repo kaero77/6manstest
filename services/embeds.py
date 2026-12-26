@@ -9,6 +9,7 @@ from models.seasons import season_values
 from services.scrim_channels import format_team_list
 
 FOOTER_TEXT = "Made by Kayvee • Pyn • Caleb | SSA 6 Mans"
+BRAND_AUTHOR = "SSA 6 MANS  •  COMPETITIVE"
 COLOR_BLURPLE = 0x5865F2
 COLOR_CHARCOAL = 0x2B2D31
 COLOR_CRIMSON = 0xED4245
@@ -38,49 +39,55 @@ def _streak_text(profile: PlayerProfile) -> str:
     return "—"
 
 
-def _apply_footer(embed: discord.Embed) -> None:
-    embed.set_footer(text=FOOTER_TEXT)
+def apply_branding(
+    embed: discord.Embed,
+    section: str = "COMPETITIVE",
+    *,
+    footer_text: str | None = None,
+) -> discord.Embed:
+    """Apply a consistent title line and footer to a bot embed."""
+    embed.set_author(name=f"SSA 6 MANS  •  {section.upper()}")
+    embed.set_footer(text=footer_text or FOOTER_TEXT)
+    return embed
+
+
+def _apply_footer(embed: discord.Embed, section: str = "MATCH") -> None:
+    apply_branding(embed, section)
 
 
 def lobby_ready_embed(match: ActiveMatch) -> discord.Embed:
     ready = set(match.ready_players)
     rows = []
     for player in match.players:
-        marker = "🟢 IN VOICE" if player.user_id in ready else "🔴 MISSING"
-        rows.append(f"{marker} <@{player.user_id}> — Rank {player.rank.value} — {player.mmr} MMR")
+        marker = "✅" if player.user_id in ready else "◌"
+        rows.append(f"{marker} <@{player.user_id}>  ·  Rank **{player.rank.value}**  ·  {player.mmr:,} MMR")
 
     custom = ""
     if match.private_match_name and match.private_match_password:
         custom = (
-            f"\n\n**Private Match Info**\n"
-            f"Name: `{match.private_match_name}`\n"
-            f"Password: `{match.private_match_password}`"
-        )
-
-    if match.all_ready:
-        voice_status = "\n\n✅ Everyone is in lobby voice. Team selection is starting."
-    else:
-        voice_status = (
-            "\n\n⏱️ If anyone is still missing, this lobby closes "
-            + _lobby_deadline_text(match)
-            + "\nJoin lobby voice to confirm. Team selection starts when everyone is in voice."
+            f"**Name** `{match.private_match_name}`    **Password** `{match.private_match_password}`"
         )
 
     embed = discord.Embed(
-        title=f"🎮 Lobby {match.channel_prefix.replace('-', ' ').title()} #{match.match_number}",
-        description=(
-            f"⏱️ Voice check: **{len(ready)}/{len(match.players)}** players ready\n\n"
-            + "\n".join(rows)
-            + voice_status
-            + custom
-        ),
+        title=f"Match Lobby  ·  #{match.match_number}",
+        description="Join the lobby voice channel below. Your status updates automatically.",
         color=COLOR_BLURPLE,
     )
+    status = f"**{len(ready)} / {len(match.players)} checked in**"
+    next_step = (
+        "All players are here. Team selection is starting."
+        if match.all_ready
+        else f"Waiting for the remaining players · lobby closes {_lobby_deadline_text(match)}"
+    )
+    embed.add_field(name="VOICE CHECK", value=f"{status}\n{next_step}", inline=False)
+    embed.add_field(name="PLAYERS", value="\n".join(rows) or "No players", inline=False)
     if match.text_channel_id:
-        embed.add_field(name="💬 Scrim Chat", value=f"<#{match.text_channel_id}>", inline=True)
+        embed.add_field(name="MATCH ROOM", value=f"<#{match.text_channel_id}>", inline=True)
     if match.lobby_voice_id:
-        embed.add_field(name="🔊 Lobby Voice", value=f"<#{match.lobby_voice_id}>", inline=True)
-    _apply_footer(embed)
+        embed.add_field(name="LOBBY VOICE", value=f"<#{match.lobby_voice_id}>", inline=True)
+    if custom:
+        embed.add_field(name="PRIVATE MATCH", value=custom, inline=False)
+    _apply_footer(embed, "MATCH LOBBY")
     return embed
 
 
@@ -99,59 +106,48 @@ def team_vote_embed(match: ActiveMatch, *, deadline: int | None = None, outcome:
     voted_ids = set(match.team_votes.keys())
     remaining = total - len(voted_ids)
 
-    balance_voters = [uid for uid, v in match.team_votes.items() if v == "balance"]
-    captains_voters = [uid for uid, v in match.team_votes.items() if v == "captains"]
-    randomize_voters = [uid for uid, v in match.team_votes.items() if v == "randomize"]
-
-    def _voter_list(uids: list[int]) -> str:
-        return " ".join(f"<@{uid}>" for uid in uids) if uids else "None"
-
     player_list = "\n".join(
-        f"`{i + 1:02}` <@{p.user_id}> — Rank {p.rank.value} — {p.mmr} MMR"
+        f"`{i + 1:02}` <@{p.user_id}>  ·  {p.rank.value}  ·  {p.mmr:,} MMR"
         for i, p in enumerate(match.players)
     )
 
-    status = "**Vote for how to split teams.** Majority wins."
+    status = "Choose how to split teams. A majority starts team selection early."
     if outcome:
-        status = f"**Voting closed** · {outcome}"
+        status = f"**Vote closed**  ·  {outcome}"
     elif deadline is not None:
-        status = (f"**60-second vote** · Closes at <t:{deadline}:T>\n"
-                  "Majority wins. Without a majority, teams are randomized.")
+        status = (f"Closes <t:{deadline}:T>  ·  <t:{deadline}:R>  ·  {remaining} still to vote\n"
+                  "No majority by the deadline? Teams are randomized.")
     embed = discord.Embed(
-        title="🗳️ Team Selection Vote",
+        title="Choose Team Format",
         description=(
-            f"{status}\n\n"
-            f"Match `{match.match_id}`\n"
-            f"{player_list}"
+            f"{status}\n"
+            f"Match `{match.match_id}`"
         ),
-        color=COLOR_ORANGE if deadline and not outcome else COLOR_CHARCOAL,
+        color=COLOR_ORANGE if deadline and not outcome else COLOR_BLURPLE,
     )
+    has_parties = any(p.party_id is not None for p in match.players)
+    choices = [
+        ("BALANCED", "⚖️", counts["balance"]),
+        ("CAPTAINS", "👑", counts["captains"]),
+        ("RANDOM", "🎲", counts["randomize"]),
+        ("CHOOSE SIDES", "🧭", counts["choose"]),
+    ]
+    if has_parties:
+        choices = [choice for choice in choices if choice[0] in {"BALANCED", "RANDOM"}]
+        embed.description += "\nParty members stay together; only balanced and random teams are available."
     embed.add_field(
-        name=f"⚖️ Balance Teams ({counts['balance']})",
-        value=_voter_list(balance_voters),
+        name="VOTE STATUS",
+        value=f"**{len(voted_ids)} / {total} voted**  ·  {remaining} remaining",
         inline=False,
     )
     embed.add_field(
-        name=f"👑 Captains Draft ({counts['captains']})",
-        value=_voter_list(captains_voters),
-        inline=False,
+        name="TEAM FORMATS",
+        value="\n".join(f"{emoji} **{label}**  ·  {count} vote{'s' if count != 1 else ''}"
+                         for label, emoji, count in choices),
+        inline=True,
     )
-    embed.add_field(
-        name=f"🎲 Randomize ({counts['randomize']})",
-        value=_voter_list(randomize_voters),
-        inline=False,
-    )
-    embed.add_field(name=f"Choose sides ({counts['choose']})",
-                    value=_voter_list([u for u, v in match.team_votes.items() if v == "choose"]), inline=False)
-    if any(p.party_id is not None for p in match.players):
-        embed.remove_field(3)
-        embed.remove_field(1)
-        embed.description += "\nParties stay together. Only balanced and random splits are available."
-    tally = f"**{len(voted_ids)}/{total}** voted"
-    if not outcome:
-        tally += f" — **{remaining}** remaining"
-    embed.add_field(name="📊 Voting", value=tally, inline=False)
-    _apply_footer(embed)
+    embed.add_field(name="PLAYERS", value=player_list or "No players", inline=True)
+    _apply_footer(embed, "TEAM SELECTION")
     return embed
 
 
@@ -161,30 +157,33 @@ def draft_embed(match) -> discord.Embed:
     captain = match.captain_orange_id if match.draft_turn == TeamSide.ORANGE else match.captain_blue_id
     side_emoji = "🟧" if match.draft_turn == TeamSide.ORANGE else "🟦"
     embed = discord.Embed(
-        title="👑 Captains Draft",
-        description=f"Current pick: {side_emoji} <@{captain}> for **{turn}**",
-        color=COLOR_CHARCOAL,
+        title="Captains Draft",
+        description=f"{side_emoji} **{turn} team's turn**  ·  Captain <@{captain}>",
+        color=COLOR_BLURPLE,
     )
-    embed.add_field(name="🟧 Orange", value=format_team_list(match.team_orange, "Orange") or "Empty", inline=True)
-    embed.add_field(name="🟦 Blue", value=format_team_list(match.team_blue, "Blue") or "Empty", inline=True)
-    embed.add_field(name="📋 Available", value=pool, inline=False)
-    _apply_footer(embed)
+    embed.add_field(name="ORANGE", value=format_team_list(match.team_orange, "Orange") or "—", inline=True)
+    embed.add_field(name="BLUE", value=format_team_list(match.team_blue, "Blue") or "—", inline=True)
+    embed.add_field(name="AVAILABLE PICKS", value=pool, inline=False)
+    _apply_footer(embed, "TEAM SELECTION")
     return embed
 
 
 def match_ready_embed(match) -> discord.Embed:
     embed = discord.Embed(
-        title="✅ Match Started",
+        title="Teams Locked  ·  Match Ready",
         description=(
-            f"Match ID: `{match.match_id}`\n"
-            f"💬 Scrim chat: <#{match.text_channel_id}>\n"
-            f"🔊 Team voice: <#{match.voice_orange_id}> and <#{match.voice_blue_id}>"
+            f"Match `{match.match_id}` is ready. Join your team's voice channel and begin the series."
         ),
         color=COLOR_BLURPLE,
     )
-    embed.add_field(name="🟧 Orange", value=format_team_list(match.team_orange, "Orange") or "Empty", inline=True)
-    embed.add_field(name="🟦 Blue", value=format_team_list(match.team_blue, "Blue") or "Empty", inline=True)
-    _apply_footer(embed)
+    embed.add_field(name="ORANGE TEAM", value=format_team_list(match.team_orange, "Orange") or "—", inline=True)
+    embed.add_field(name="BLUE TEAM", value=format_team_list(match.team_blue, "Blue") or "—", inline=True)
+    embed.add_field(
+        name="SERIES ROOM",
+        value=f"Chat <#{match.text_channel_id}>  ·  Orange <#{match.voice_orange_id}>  ·  Blue <#{match.voice_blue_id}>",
+        inline=False,
+    )
+    _apply_footer(embed, "MATCH IN PROGRESS")
     return embed
 
 
@@ -195,19 +194,20 @@ def winner_vote_embed(match, votes_required: int) -> discord.Embed:
     blue_voters_text = " ".join(f"<@{uid}>" for uid in blue_voters) or "None"
 
     embed = discord.Embed(
-        title="🏆 Who won the series?",
+        title="Confirm the Match Result",
         description=(
-            f"Match ID: `{match.match_id}`\n"
-            "Vote once for the overall winner when the series ends.\n"
-            f"**{votes_required} matching votes** confirm the result and apply MMR."
+            f"Match `{match.match_id}`  ·  Series score **{match.orange_score} – {match.blue_score}**\n"
+            f"Choose the overall winner. **{votes_required} matching votes** confirm the result and apply MMR."
         ),
-        color=COLOR_CHARCOAL,
+        color=COLOR_BLURPLE,
     )
-    embed.add_field(name=f"🟧 Orange ({match.orange_vote_count()})", value=orange_voters_text, inline=True)
-    embed.add_field(name=f"🟦 Blue ({match.blue_vote_count()})", value=blue_voters_text, inline=True)
-    embed.add_field(name="🟧 Orange Team", value=format_team_list(match.team_orange, "Orange") or "Empty", inline=False)
-    embed.add_field(name="🟦 Blue Team", value=format_team_list(match.team_blue, "Blue") or "Empty", inline=False)
-    _apply_footer(embed)
+    embed.add_field(name=f"ORANGE  ·  {match.orange_vote_count()} votes", value=orange_voters_text, inline=True)
+    embed.add_field(name=f"BLUE  ·  {match.blue_vote_count()} votes", value=blue_voters_text, inline=True)
+    embed.add_field(name="SERIES TEAMS", value=(
+        f"**Orange**  {format_team_list(match.team_orange, 'Orange') or '—'}\n"
+        f"**Blue**  {format_team_list(match.team_blue, 'Blue') or '—'}"
+    ), inline=False)
+    _apply_footer(embed, "RESULT CONFIRMATION")
     return embed
 
 
@@ -218,30 +218,24 @@ def rank_card_embed(
     status: PromotionStatus,
 ) -> discord.Embed:
     embed = discord.Embed(
-        title=f"{user.display_name} · Rank {profile.rank.value}",
-        description=status.reason or "Competitive player profile",
+        title=f"{user.display_name}  ·  Rank {profile.rank.value}",
+        description=status.reason or "Your competitive profile and season snapshot.",
         color=RANK_COLORS.get(profile.rank.value, COLOR_BLURPLE),
     )
     embed.set_thumbnail(url=user.display_avatar.url)
-    embed.add_field(name="📈 MMR", value=f"**{profile.effective_mmr}**", inline=True)
-    embed.add_field(name="🏔️ Peak MMR", value=f"**{profile.peak_mmr}**", inline=True)
-    embed.add_field(name="🏆 Leaderboard", value=f"**#{position}**" if position else "Unranked", inline=True)
-    embed.add_field(name="🔥 Streak", value=f"**{_streak_text(profile)}**", inline=True)
-    embed.add_field(name="🏅 Best Win Streak", value=f"**{profile.best_win_streak}**", inline=True)
-    embed.add_field(name="📊 Record", value=f"**{profile.wins}W — {profile.losses}L**", inline=True)
-    embed.add_field(name="📈 Win Rate", value=f"**{_winrate(profile):.1f}%**", inline=True)
-    embed.add_field(name="🎮 Games", value=f"**{profile.games_played}**", inline=True)
-    checked = f"{profile.checked_mmr} MMR" if profile.rank_checked else "Manual / unset"
-    embed.add_field(name="📋 Rank Check", value=checked, inline=True)
-    embed.add_field(name="📊 Net Games", value=f"**{profile.net_games:+d}**", inline=True)
+    embed.add_field(name="CURRENT RATING", value=f"**{profile.effective_mmr:,} MMR**\nPeak {profile.peak_mmr:,}", inline=True)
+    embed.add_field(name="LEADERBOARD", value=f"**#{position}**" if position else "Unranked", inline=True)
+    embed.add_field(name="CAREER RECORD", value=f"**{profile.wins}W – {profile.losses}L**\n{_winrate(profile):.1f}% win rate", inline=True)
+    embed.add_field(name="STREAK", value=f"**{_streak_text(profile)}**\nBest W{profile.best_win_streak}", inline=True)
+    embed.add_field(name="RANK CHECK", value=f"{profile.checked_mmr:,} MMR" if profile.rank_checked else "Manual / unset", inline=True)
     games, wins, losses, delta = season_values(profile)
-    embed.add_field(name="📅 Season", value=f"**{wins}W–{losses}L** · {delta:+d} MMR · {games} games", inline=False)
+    embed.add_field(name="CURRENT SEASON", value=f"**{wins}W – {losses}L**  ·  {delta:+d} MMR  ·  {games} games", inline=True)
     embed.add_field(
-        name="📚 Career",
-        value=f"**{profile.career_wins}W–{profile.career_losses}L** · {profile.career_games} games",
-        inline=False,
+        name="CAREER TOTAL",
+        value=f"**{profile.career_wins}W – {profile.career_losses}L**  ·  {profile.career_games} games",
+        inline=True,
     )
-    _apply_footer(embed)
+    _apply_footer(embed, "PLAYER PROFILE")
     return embed
 
 
@@ -279,5 +273,9 @@ def build_match_results_embeds(
     )
     embed.add_field(name=f"🏆 Winners · {winner.value.title()}", value=rows(winners, "Winners"), inline=False)
     embed.add_field(name=f"📊 Other team · {loser_label}", value=rows(losers, "Losers"), inline=False)
-    embed.set_footer(text=f"{FOOTER_TEXT}  |  Match ID: {match.match_id}  |  MMR changes: 7–13 based on team strength")
+    apply_branding(
+        embed,
+        "SERIES RESULTS",
+        footer_text=f"{FOOTER_TEXT}  ·  Match {match.match_id}  ·  MMR change: 7–13 based on team strength",
+    )
     return [embed]

@@ -2,7 +2,7 @@
 
 import discord
 
-from services.embeds import COLOR_BLURPLE, FOOTER_TEXT
+from services.embeds import COLOR_BLURPLE, apply_branding
 
 HELP_CONTENT = {
     "start": (
@@ -47,7 +47,7 @@ def help_embed(topic: str, *, is_staff: bool = False) -> discord.Embed:
         topic = "start"
     title, description = HELP_CONTENT.get(topic, HELP_CONTENT["start"])
     embed = discord.Embed(title=title, description=description, color=COLOR_BLURPLE)
-    embed.set_footer(text=FOOTER_TEXT)
+    apply_branding(embed, "PLAYER GUIDE")
     return embed
 
 

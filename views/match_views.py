@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING
 import discord
 
 from models.match import MatchState, TeamSide
-from services.embeds import draft_embed, team_vote_embed
+from services.embeds import COLOR_BLURPLE, apply_branding, draft_embed, team_vote_embed
 
 if TYPE_CHECKING:
     from cogs.scrim import ScrimCog
@@ -92,10 +92,6 @@ class TeamVoteView(MatchView):
             self.remove_item(self.vote_captains)
             self.remove_item(self.vote_choose)
 
-    @property
-    def countdown(self) -> str:
-        return f"# ⏳ Voting ends <t:{self.deadline}:R>"
-
     def _check_player(self, interaction: discord.Interaction) -> bool:
         match = self._match()
         return match is not None and interaction.user.id in match.all_player_ids
@@ -128,7 +124,6 @@ class TeamVoteView(MatchView):
             return
 
         await interaction.response.edit_message(
-            content=self.countdown,
             embed=team_vote_embed(match, deadline=self.deadline),
             view=self,
         )
@@ -208,9 +203,18 @@ class SideView(MatchView):
 
     @staticmethod
     def roster(match):
-        embed = discord.Embed(title="Choose your side", description="Picks are final. Remaining slots fill automatically four minutes after voting began.")
+        embed = discord.Embed(
+            title="Choose Your Team",
+            description="Pick a side below. Picks are final; open slots fill automatically when the timer ends.",
+            color=COLOR_BLURPLE,
+        )
         for label, team in (("Orange", match.team_orange), ("Blue", match.team_blue)):
-            embed.add_field(name=label, value=" ".join(f"<@{p.user_id}>" for p in team) or "Empty")
+            embed.add_field(
+                name=f"{label.upper()}  ·  {len(team)} / 3",
+                value="\n".join(f"<@{p.user_id}>  ·  {p.mmr:,} MMR" for p in team) or "Waiting for picks",
+                inline=True,
+            )
+        apply_branding(embed, "TEAM SELECTION")
         return embed
 
     async def pick(self, interaction, side):
@@ -225,11 +229,11 @@ class SideView(MatchView):
         else:
             await interaction.response.edit_message(embed=self.roster(match), view=self)
 
-    @discord.ui.button(label="Orange", style=discord.ButtonStyle.danger)
+    @discord.ui.button(label="Join Orange", emoji="🟠", style=discord.ButtonStyle.danger)
     async def orange(self, interaction, button):
         await self.pick(interaction, TeamSide.ORANGE)
 
-    @discord.ui.button(label="Blue", style=discord.ButtonStyle.primary)
+    @discord.ui.button(label="Join Blue", emoji="🔵", style=discord.ButtonStyle.primary)
     async def blue(self, interaction, button):
         await self.pick(interaction, TeamSide.BLUE)
 

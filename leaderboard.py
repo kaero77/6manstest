@@ -13,7 +13,7 @@ from models.player_store import PlayerProfile
 from models.ranks import Rank
 from models.seasons import season_values
 from services.channel_policy import ChannelRestrictedViewMixin
-from services.embeds import FOOTER_TEXT
+from services.embeds import COLOR_BLURPLE, FOOTER_TEXT, apply_branding
 from services.leaderboard_drawer import render as render_leaderboard
 
 STATE_PATH = Path("data/leaderboard_state.json")
@@ -85,12 +85,12 @@ def _metric_value(profile: PlayerProfile, stat: str) -> str:
 def _leaderboard_embed(rank_value: str, profiles: list[PlayerProfile], page: int, total_pages: int, stat: str) -> discord.Embed:
     metric = STAT_LABELS.get(stat, "MMR")
     embed = discord.Embed(
-        title=f"🏆 Rank {rank_value} · Leaderboard",
-        description=f"**Sorted by {metric}**  ·  Page {page} of {total_pages}\n{len(profiles)} players shown",
-        color=0x5865F2,
+        title=f"Rank {rank_value}  ·  Competitive Ladder",
+        description=f"**Sorted by {metric}**  ·  Page {page} of {total_pages}\nTop {len(profiles)} players in this view",
+        color=COLOR_BLURPLE,
     )
     embed.set_image(url="attachment://leaderboard.png")
-    embed.set_footer(text=f"{FOOTER_TEXT}  ·  Use the menus to change sort or page")
+    apply_branding(embed, "LEADERBOARD", footer_text=f"{FOOTER_TEXT}  ·  Use the menus to change sort or page")
     return embed
 
 
@@ -287,8 +287,12 @@ class LeaderboardCog(commands.Cog):
         all_profiles.sort(key=_sort_key("mmr"))
 
         if not all_profiles:
-            embed = discord.Embed(title=f"Rank {rank_value} Leaderboard", description="No players found for this rank.", color=0x2B2D31)
-            embed.set_footer(text=FOOTER_TEXT)
+            embed = discord.Embed(
+                title=f"Rank {rank_value}  ·  Competitive Ladder",
+                description="No ranked players yet. Complete a match to appear here.",
+                color=COLOR_BLURPLE,
+            )
+            apply_branding(embed, "LEADERBOARD")
             await interaction.followup.send(embed=embed)
             return
 

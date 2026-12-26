@@ -35,6 +35,7 @@ from models.ranks import (
 from models.seasons import current_season_key, season_values
 from services.channel_policy import send_to_allowed_channel
 from services.embeds import (
+    apply_branding,
     build_match_results_embeds,
     draft_embed,
     lobby_ready_embed,
@@ -486,8 +487,10 @@ class ScrimCog(commands.Cog):
             view = TeamVoteView(self, match.match_id, match=match)
             try:
                 message = await send_to_allowed_channel(
-                    text_ch, match.text_channel_id, content=view.countdown,
-                    embed=team_vote_embed(match, deadline=view.deadline), view=view
+                    text_ch,
+                    match.text_channel_id,
+                    embed=team_vote_embed(match, deadline=view.deadline),
+                    view=view,
                 )
                 if message is None:
                     return False
@@ -1013,15 +1016,19 @@ class ScrimCog(commands.Cog):
                 MatchState.VOTING: "Result voting — confirm the last game in the private match room",
             }.get(match.state, match.state.value.replace("_", " ").title())
             embed = discord.Embed(
-                title="🎮 Your Match Status",
+                title="Your Match Status",
                 description=f"**{state}**\nMatch `{match.match_id}`",
                 color=discord.Color.blurple(),
             )
             if match.text_channel_id:
-                embed.add_field(name="Private match room", value=f"<#{match.text_channel_id}>", inline=True)
+                embed.add_field(name="MATCH ROOM", value=f"<#{match.text_channel_id}>", inline=True)
             if match.lobby_voice_id and match.state == MatchState.LOBBY_WAIT:
-                embed.add_field(name="Lobby voice", value=f"<#{match.lobby_voice_id}>", inline=True)
-            embed.set_footer(text="Match status updates in your private match room.")
+                embed.add_field(name="LOBBY VOICE", value=f"<#{match.lobby_voice_id}>", inline=True)
+            apply_branding(
+                embed,
+                "PLAYER STATUS",
+                footer_text="Match status updates in your private match room.",
+            )
             await interaction.response.send_message(embed=embed, ephemeral=True)
             return
 
@@ -1179,9 +1186,9 @@ class ScrimCog(commands.Cog):
 
     @app_commands.command(name="commands", description="List bot commands available to you")
     async def commands_list(self, interaction: discord.Interaction) -> None:
-        embed = discord.Embed(title="6 Mans Commands", color=discord.Color.blurple())
+        embed = discord.Embed(title="Command Guide", color=discord.Color.blurple())
         embed.add_field(
-            name="Players",
+            name="PLAYER COMMANDS",
             value=(
                 "`/rank` or `/profile` - rank, current/peak MMR, record and progression\n"
                 "`/leaderboard` - rank leaderboard; includes seasonal MMR and win-rate sorts\n"
@@ -1197,7 +1204,7 @@ class ScrimCog(commands.Cog):
         )
         if is_owner_or_admin(interaction):
             embed.add_field(
-                name="Admin",
+                name="STAFF COMMANDS",
                 value=(
                     "`/rankcheck`, `/setrank`, `/assignrlcs`, `/removerank`, `/resetrankcheck`\n"
                     "`/granttrial @player` - start a qualified promotion trial\n"
@@ -1209,6 +1216,7 @@ class ScrimCog(commands.Cog):
                 ),
                 inline=False,
             )
+        apply_branding(embed, "COMMAND GUIDE")
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     @app_commands.command(name="help", description="Open the player guide and quick-start steps")
@@ -1222,7 +1230,13 @@ class ScrimCog(commands.Cog):
 
     @app_commands.command(name="rules", description="Show 6-man rank rules")
     async def rules(self, interaction: discord.Interaction) -> None:
-        await interaction.response.send_message(embed=discord.Embed(title="6 Mans Rank Rules", description=RANK_RULES_TEXT, color=discord.Color.gold()))
+        embed = discord.Embed(
+            title="Rank & Match Rules",
+            description=RANK_RULES_TEXT,
+            color=discord.Color.gold(),
+        )
+        apply_branding(embed, "COMPETITIVE RULES")
+        await interaction.response.send_message(embed=embed)
 
     @app_commands.command(name="rankcheck", description="Rank check a player (admin)")
     @app_commands.describe(player="Player to rank check", mmr="Their Rocket League MMR")
@@ -1278,9 +1292,10 @@ class ScrimCog(commands.Cog):
                 f"**Current rank record:** {profile.wins}-{profile.losses}"
             )
 
-        embed = discord.Embed(title="Player Comparison", color=discord.Color.blurple())
-        embed.add_field(name=interaction.user.display_name, value=summary(left), inline=True)
-        embed.add_field(name=player.display_name, value=summary(right), inline=True)
+        embed = discord.Embed(title="Head-to-Head Comparison", color=discord.Color.blurple())
+        embed.add_field(name=f"YOU  ·  {interaction.user.display_name}", value=summary(left), inline=True)
+        embed.add_field(name=f"OPPONENT  ·  {player.display_name}", value=summary(right), inline=True)
+        apply_branding(embed, "PLAYER COMPARISON")
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     @app_commands.command(name="matchhistory", description="Show a player's recent match results")
@@ -1301,7 +1316,12 @@ class ScrimCog(commands.Cog):
                 f"`{result.get('match_id', '?')}` · {outcome} · {delta:+d} MMR · "
                 f"{result.get('winner_side', '?').title()} won{score}"
             )
-        embed = discord.Embed(title=f"Recent Matches — {target.display_name}", description="\n".join(lines), color=discord.Color.blurple())
+        embed = discord.Embed(
+            title=f"Recent Matches  ·  {target.display_name}",
+            description="\n".join(lines),
+            color=discord.Color.blurple(),
+        )
+        apply_branding(embed, "MATCH HISTORY")
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     @app_commands.command(name="achievements", description="Show a player's unlocked achievements")
@@ -1309,8 +1329,14 @@ class ScrimCog(commands.Cog):
         target = player or interaction.user
         earned = unlocked_achievements(self.store.get(target.id))
         description = "\n".join(f"🏅 **{item.name}** — {item.description}" for item in earned) or "No achievements unlocked yet. Play matches to get started."
+        embed = discord.Embed(
+            title=f"Achievements  ·  {target.display_name}",
+            description=description,
+            color=discord.Color.gold(),
+        )
+        apply_branding(embed, "PLAYER MILESTONES")
         await interaction.response.send_message(
-            embed=discord.Embed(title=f"Achievements — {target.display_name}", description=description, color=discord.Color.gold()),
+            embed=embed,
             ephemeral=True,
         )
 
@@ -1917,7 +1943,7 @@ class ScrimCog(commands.Cog):
     @app_commands.default_permissions(manage_guild=True)
     async def setup_list(self, interaction: discord.Interaction) -> None:
         gid = interaction.guild.id
-        embed = discord.Embed(title="Scrim Bot Config", color=discord.Color.dark_grey())
+        embed = discord.Embed(title="Server Configuration", color=discord.Color.dark_grey())
         roles = self.guild_store.all_rank_roles(gid)
         if roles:
             embed.add_field(name="Rank Roles", value="\n".join(f"Rank {k}: <@&{v}>" for k, v in sorted(roles.items())), inline=False)
@@ -1959,6 +1985,7 @@ class ScrimCog(commands.Cog):
             for ch_id, cfg in sorted(pings.items()):
                 ping_lines.append(f"<#{ch_id}> → <@&{cfg['role_id']}> (cooldown: {cfg['cooldown']}s)")
             embed.add_field(name="Ping Buttons", value="\n".join(ping_lines), inline=False)
+        apply_branding(embed, "STAFF CONFIGURATION")
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     @setup.command(name="validate", description="Check bot permissions, roles, channels, and intents")
@@ -1977,14 +2004,18 @@ class ScrimCog(commands.Cog):
             voice_state_intent=self.bot.intents.voice_states,
         )
         embed = discord.Embed(
-            title="6-Mans Setup Preflight",
-            description="Read-only check. Apply the listed fixes, then run `/setup validate` again.",
+            title="Setup Readiness Check",
+            description="Read-only review. Fix any warnings or failures, then run `/setup validate` again.",
             color=discord.Color.green() if all(check.status != "FAIL" for check in checks) else discord.Color.red(),
         )
         for check in checks:
             icon = {"PASS": "✅", "WARN": "⚠️", "FAIL": "❌"}[check.status]
             embed.add_field(name=f"{icon} {check.label}", value=check.detail[:1024], inline=False)
-        embed.set_footer(text="This check does not change server permissions or bot configuration.")
+        apply_branding(
+            embed,
+            "STAFF SETUP",
+            footer_text="Read-only check · does not change permissions or configuration.",
+        )
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     @setup.command(name="pingbutton", description="Set a ping button for this channel")
@@ -2060,10 +2091,11 @@ class ScrimCog(commands.Cog):
         for t in sorted(tiers, key=lambda x: x.get("min_mmr", 0)):
             lines.append(f"**{t['rank_name']}**: {t['min_mmr']}-{t['max_mmr']} MMR → <@&{t['role_id']}>")
         embed = discord.Embed(
-            title="MMR Rank Tiers",
+            title="MMR Role Tiers",
             description="\n".join(lines),
             color=0x2B2D31,
         )
+        apply_branding(embed, "STAFF CONFIGURATION")
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     channel_rank = app_commands.Group(name="channel_rank", description="Link a channel to a rank role (admin)", parent=setup)
