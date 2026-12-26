@@ -1,11 +1,25 @@
 import unittest
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
+
+from discord.ext import commands
 
 from bot import ScrimBot
 
 
 class BotStartupTests(unittest.IsolatedAsyncioTestCase):
+    async def test_close_closes_queue_database_before_discord_client(self):
+        bot = object.__new__(ScrimBot)
+        queue_manager = Mock()
+        bot.queue_manager = queue_manager
+
+        with patch.object(commands.Bot, "close", new_callable=AsyncMock) as discord_close:
+            await ScrimBot.close(bot)
+
+        queue_manager.close.assert_called_once_with()
+        discord_close.assert_awaited_once_with()
+        self.assertIsNone(bot.queue_manager)
+
     async def test_failed_guild_sync_is_retried_on_next_ready_event(self):
         tree = SimpleNamespace(
             sync=AsyncMock(side_effect=[None, RuntimeError("temporary API failure"), None, []]),

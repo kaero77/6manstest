@@ -62,6 +62,18 @@ class ScrimBot(commands.Bot):
         self._guilds_synced = False
         self._sync_failure_reported = False
 
+    async def close(self) -> None:
+        """Close the shared SQLite connection before discord.py shuts down."""
+        queue_manager = self.queue_manager
+        if queue_manager is not None:
+            try:
+                queue_manager.close()
+            except Exception:
+                logger.exception("Could not close the queue database cleanly")
+            finally:
+                self.queue_manager = None
+        await super().close()
+
     async def setup_hook(self) -> None:
         self.scrim_cog = ScrimCog(self, self.config, self.store, self.guild_store, self.rank_roles_store)
         await self.add_cog(self.scrim_cog)

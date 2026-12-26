@@ -139,6 +139,16 @@ python bot.py
 
 The bot is restricted in code to the configured `BOT_CHANNEL_ID`. Slash commands and persistent buttons used elsewhere are rejected, queue panels in other channels are not restored, and match chat stays in the allowed channel. Match voice channels can still be created and managed. Verify actual server behavior after deployment.
 
+Numeric settings are validated at startup. Invalid `QUEUE_SIZE`, `BOT_CHANNEL_ID`, or `GUILD_ID` values stop startup with the setting name and expected format. Leave `GUILD_ID` blank when no legacy data migration is needed.
+
+## Troubleshooting
+
+- **The bot does not start:** Check that `DISCORD_TOKEN` is set and numeric settings contain whole numbers. Keep `.env` beside `bot.py` and check the host logs for the exact validation message.
+- **Slash commands are missing:** Confirm the bot is online in the server, then check startup logs for guild command sync errors. The bot retries a failed sync after reconnecting.
+- **`/setup validate` reports a problem:** Run it in the configured `BOT_CHANNEL_ID` channel as a server member with Manage Server, apply each listed Discord permission or role fix, then run it again.
+- **The bot says it is restricted to another channel:** Set `BOT_CHANNEL_ID` to the intended text channel ID and restart the bot. The code intentionally blocks other channels.
+- **A queue panel is missing or outdated:** Use `/setup queuepanel` to recreate it, then check the bot has View Channel, Send Messages, Embed Links, and Read Message History in that channel.
+
 ## Operations and backups
 
 See [DEPLOYMENT.md](DEPLOYMENT.md) for hosting expectations and backup/restore commands. The v1 matchmaking and series rules are implemented; host selection, live server permissions, command sync, and restore behavior still need deployment verification.
