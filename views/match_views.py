@@ -33,7 +33,7 @@ class LobbyReadyView(MatchView):
         for player in (missing_players or [])[:22]:
             self.add_item(PingOneMissingPlayerButton(cog, match_id, player.user_id, player.display_name))
 
-    @discord.ui.button(label="🔄 Refresh Voice Check", style=discord.ButtonStyle.primary)
+    @discord.ui.button(label="🔄 Refresh Voice Status", style=discord.ButtonStyle.primary)
     async def ready_up(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await self.cog.handle_lobby_ready(interaction, self.match_id)
 
