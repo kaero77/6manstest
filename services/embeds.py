@@ -49,14 +49,6 @@ def lobby_ready_embed(match: ActiveMatch) -> discord.Embed:
         marker = "🟢 IN VOICE" if player.user_id in ready else "🔴 MISSING"
         rows.append(f"{marker} <@{player.user_id}> — Rank {player.rank.value} — {player.mmr} MMR")
 
-    custom = ""
-    if match.private_match_name and match.private_match_password:
-        custom = (
-            f"\n\n**Private Match Info**\n"
-            f"Name: `{match.private_match_name}`\n"
-            f"Password: `{match.private_match_password}`"
-        )
-
     if match.all_ready:
         voice_status = "\n\n✅ Everyone is in lobby voice. Team selection is starting."
     else:
@@ -72,7 +64,6 @@ def lobby_ready_embed(match: ActiveMatch) -> discord.Embed:
             f"⏱️ Voice check: **{len(ready)}/{len(match.players)}** players ready\n\n"
             + "\n".join(rows)
             + voice_status
-            + custom
         ),
         color=COLOR_BLURPLE,
     )
@@ -186,6 +177,14 @@ def match_ready_embed(match) -> discord.Embed:
     embed.add_field(name="🟦 Blue", value=format_team_list(match.team_blue, "Blue") or "Empty", inline=True)
     _apply_footer(embed)
     return embed
+
+
+def private_match_embed(match: ActiveMatch) -> discord.Embed:
+    return discord.Embed(
+        title="🔒 Private Match Info",
+        description=f"**Name**  `{match.private_match_name}`\n**Password**  `{match.private_match_password}`",
+        color=COLOR_BLURPLE,
+    )
 
 
 def winner_vote_embed(match, votes_required: int) -> discord.Embed:
