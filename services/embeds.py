@@ -50,7 +50,7 @@ def lobby_ready_embed(match: ActiveMatch) -> discord.Embed:
             f"⏱️ Voice check: **{len(ready)}/{len(match.players)}** players ready\n\n"
             + "\n".join(rows)
             + f"\n\n⏱️ Lobby auto-cancels in **5 minutes** if anyone is missing from voice."
-            + "\nTeam selection starts automatically once everyone joins lobby voice."
+            + "\nJoin lobby voice to confirm. Team selection starts when everyone is in voice."
             + custom
         ),
         color=COLOR_BLURPLE,

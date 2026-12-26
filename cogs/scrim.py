@@ -196,7 +196,7 @@ class ScrimCog(commands.Cog):
             await text_ch.send(embed=lobby_ready_embed(match), view=self._lobby_view(match))
             await self._maybe_start_team_selection(guild, match)
             if match.state == MatchState.LOBBY_WAIT:
-                self._timeout_tasks[match.match_id] = asyncio.create_task(self._lobby_timeout(match.match_id))
+                self._timeout_tasks[match.match_id] = asyncio.create_task(self._lobby_timeout(guild, match.match_id))
 
             # Transfer ownership without yielding between queue removal and registration.
             self.channels.pop_all_players(channel.id)
@@ -236,20 +236,44 @@ class ScrimCog(commands.Cog):
         if interaction.response.is_done():
             await interaction.followup.send(message, ephemeral=True)
 
-    async def _lobby_timeout(self, match_id: str) -> None:
-        await asyncio.sleep(300)
-        match = self.channels.get_match(match_id)
-        if match and match.state == MatchState.LOBBY_WAIT:
-            channel = self.bot.get_channel(match.lobby_channel_id)
-            if isinstance(channel, discord.TextChannel) and channel.guild:
-                await self._cancel_match(channel.guild, match)
-                try:
-                    await channel.send("Match cancelled: not all players joined voice within 5 minutes.")
-                except discord.HTTPException:
-                    pass
-        self._timeout_tasks.pop(match_id, None)
+    async def _cancel_waiting(self, guild, match, reason):
+        await self._cancel_match(guild, match)
+        queue = guild.get_channel(match.lobby_channel_id)
+        if queue:
+            try:
+                await queue.send(f"Match {match.match_id} cancelled without MMR changes. {reason}")
+            except discord.HTTPException:
+                logging.exception("Could not announce cancellation of %s", match.match_id)
 
-    async def _team_select_timeout(self, match_id: str) -> None:
+    async def handle_decline(self, interaction, match_id):
+        match = self.channels.get_match(match_id)
+        if not match or match.state != MatchState.LOBBY_WAIT or interaction.user.id not in match.all_player_ids:
+            await interaction.response.send_message("Only a waiting player can decline.", ephemeral=True)
+            return
+        await interaction.response.defer()
+        if match.state == MatchState.LOBBY_WAIT:
+            await self._cancel_waiting(interaction.guild, match, "A player declined the lobby.")
+
+    async def _lobby_timeout(self, guild, match_id: str) -> None:
+        deadline = asyncio.get_running_loop().time() + 300
+        await asyncio.sleep(240)
+        match = self.channels.get_match(match_id)
+        if not match or match.state != MatchState.LOBBY_WAIT:
+            return
+        missing = self._sync_voice_ready(guild, match)
+        text = guild.get_channel(match.text_channel_id)
+        if missing and text:
+            mentions = " ".join(f"<@{uid}>" for uid in missing)
+            try:
+                await text.send(f"{mentions} Join <#{match.lobby_voice_id}> within one minute to confirm.")
+            except discord.HTTPException:
+                logging.exception("Failed to remind missing players")
+        await asyncio.sleep(max(0, deadline - asyncio.get_running_loop().time()))
+        if match.state == MatchState.LOBBY_WAIT:
+            if not await self._maybe_start_team_selection(guild, match):
+                await self._cancel_waiting(guild, match, "Voice confirmation timed out.")
+
+    async def _team_select_timeout(self, guild, match_id: str) -> None:
         await asyncio.sleep(60)
         match = self.channels.get_match(match_id)
         if match and match.state in (MatchState.CHOOSING, MatchState.DRAFTING):
@@ -257,9 +281,7 @@ class ScrimCog(commands.Cog):
         if match and match.state in (MatchState.TEAM_SELECT, MatchState.CHOOSING, MatchState.DRAFTING):
             from services.team_formation import fill_remaining_slots
             fill_remaining_slots(match)
-            channel = self.bot.get_channel(match.lobby_channel_id)
-            if isinstance(channel, discord.TextChannel) and channel.guild:
-                await self._finalize_teams_and_create_channels(channel.guild, match)
+            await self._finalize_teams_and_create_channels(guild, match)
         self._timeout_tasks.pop(match_id, None)
 
     def _sync_voice_ready(self, guild: discord.Guild, match: ActiveMatch) -> list[int]:
@@ -292,10 +314,19 @@ class ScrimCog(commands.Cog):
         from views.match_views import TeamVoteView
 
         text_ch = guild.get_channel(match.text_channel_id) if match.text_channel_id else None
-        if isinstance(text_ch, discord.TextChannel):
+        if not isinstance(text_ch, discord.TextChannel):
+            match.state = MatchState.LOBBY_WAIT
+            return False
+        try:
             await text_ch.send(embed=team_vote_embed(match), view=TeamVoteView(self, match.match_id))
+        except discord.HTTPException:
+            logging.exception("Could not send team selection for %s", match.match_id)
+            match.state = MatchState.LOBBY_WAIT
+            return False
+        if match.state != MatchState.TEAM_SELECT:
+            return False
         self._cancel_timeout(match.match_id)
-        self._timeout_tasks[match.match_id] = asyncio.create_task(self._team_select_timeout(match.match_id))
+        self._timeout_tasks[match.match_id] = asyncio.create_task(self._team_select_timeout(guild, match.match_id))
         return True
 
     @commands.Cog.listener()

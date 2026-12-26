@@ -29,6 +29,11 @@ class LobbyReadyView(discord.ui.View):
         await self.cog.handle_ping_missing_players(interaction, self.match_id)
 
 
+    @discord.ui.button(label="Decline and cancel lobby", style=discord.ButtonStyle.secondary)
+    async def decline(self, interaction, button):
+        await self.cog.handle_decline(interaction, self.match_id)
+
+
 class PingOneMissingPlayerButton(discord.ui.Button):
     def __init__(self, cog: "ScrimCog", match_id: str, user_id: int, display_name: str) -> None:
         super().__init__(

@@ -122,3 +122,35 @@ class LobbyTests(unittest.IsolatedAsyncioTestCase):
         with self.assertLogs(level="ERROR"):
             await self.join()
         self.assertEqual(len(self.manager.get_matches_for_channel(10)), 1)
+
+    async def test_missing_voice_warning_and_expiry(self):
+        from unittest.mock import patch
+        await self.join()
+        match, = self.manager.get_matches_for_channel(10)
+        self.cog._cancel_timeout(match.match_id)
+        match.text_channel_id = 15
+        match.lobby_voice_id = 16
+        voice = MagicMock(spec=discord.VoiceChannel)
+        voice.members = [Mock(id=1)]
+        self.guild.get_channel.side_effect = {10: self.channel, 15: self.text, 16: voice}.get
+        with patch("cogs.scrim.asyncio.sleep", new_callable=AsyncMock):
+            task = asyncio.create_task(self.cog._lobby_timeout(self.guild, match.match_id))
+            self.cog._timeout_tasks[match.match_id] = task
+            await task
+        warning = self.text.send.await_args.args[0]
+        self.assertNotIn("<@1>", warning)
+        self.assertIn("<@2>", warning)
+        self.assertFalse(self.manager.all_active_matches())
+        self.assertFalse(self.cog._timeout_tasks)
+        voice.delete.assert_awaited_once()
+
+    async def test_decline_requires_membership(self):
+        await self.join()
+        match, = self.manager.get_matches_for_channel(10)
+        self.interaction.user.id = 88
+        await self.cog.handle_decline(self.interaction, match.match_id)
+        self.assertTrue(self.manager.all_active_matches())
+        self.interaction.user.id = 1
+        self.interaction.guild = self.guild
+        await self.cog.handle_decline(self.interaction, match.match_id)
+        self.assertFalse(self.manager.all_active_matches())
