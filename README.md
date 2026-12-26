@@ -84,7 +84,7 @@ Staff actions that force or revert a result, or freeze a disputed result, record
 
 ## Matchmaking scope currently in code
 
-The current implementation fills the queue for a configured channel. It does not search across queues or apply region, playlist, or MMR-range filters. Parties of two or three can queue together. Balanced mode chooses the smallest MMR difference among party-preserving splits; captain draft and player-picked teams can be less balanced. Expanding this scope needs product-owner agreement and match-flow tests.
+The current implementation fills the queue for a configured channel. It does not search across queues or apply region, playlist, or MMR-range filters. Players join individually. Existing queued parties stay together. Balanced mode chooses the smallest MMR difference among party-preserving splits; captain draft and player-picked teams can be less balanced. Expanding this scope needs product-owner agreement and match-flow tests.
 
 ## Leaderboard implementation
 
