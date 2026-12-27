@@ -1,4 +1,5 @@
 import json
+from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -10,10 +11,12 @@ from models.ranks import (
     Rank,
     auto_demote_threshold,
     auto_promo_threshold,
+    mmr_to_rank,
     next_rank,
     prev_rank,
 )
 from models.seasons import current_season_key
+from services.tracker import tracker_key, tracker_url
 
 
 @dataclass
@@ -40,6 +43,11 @@ class PlayerProfile:
     season_mmr_delta: int = 0
     season_peak_mmr: int = 0
     trial_rank: Rank | None = None
+    tracker_url: str | None = None
+    pending_tracker_url: str | None = None
+    rl_name: str | None = None
+    tracker_verified_by: int | None = None
+    tracker_2v2_mmr: int | None = None
     trial_votes: set[int] = field(default_factory=set)
 
     @property
@@ -79,6 +87,11 @@ class PlayerProfile:
             "season_mmr_delta": self.season_mmr_delta,
             "season_peak_mmr": self.season_peak_mmr,
             "trial_rank": self.trial_rank.value if self.trial_rank else None,
+            "tracker_url": self.tracker_url,
+            "pending_tracker_url": self.pending_tracker_url,
+            "rl_name": self.rl_name,
+            "tracker_verified_by": self.tracker_verified_by,
+            "tracker_2v2_mmr": self.tracker_2v2_mmr,
             "trial_votes": sorted(self.trial_votes),
         }
 
@@ -108,6 +121,11 @@ class PlayerProfile:
             season_losses=data.get("season_losses", 0),
             season_mmr_delta=data.get("season_mmr_delta", 0),
             trial_rank=Rank(data["trial_rank"]) if data.get("trial_rank") else None,
+            tracker_url=data.get("tracker_url"),
+            pending_tracker_url=data.get("pending_tracker_url"),
+            rl_name=data.get("rl_name"),
+            tracker_verified_by=data.get("tracker_verified_by"),
+            tracker_2v2_mmr=data.get("tracker_2v2_mmr"),
             trial_votes={int(uid) for uid in data.get("trial_votes", [])},
         )
         # Preserve the legacy S/X seed values once, then keep those classifications
@@ -149,6 +167,50 @@ class PlayerStore:
         if user_id not in self._players:
             self._players[user_id] = PlayerProfile(user_id=user_id)
         return self._players[user_id]
+
+    def _available_tracker(self, uid: int, raw: str) -> str:
+        link = tracker_url(raw)
+        key = tracker_key(link)
+        if any(p.user_id != uid and p.tracker_url and tracker_key(p.tracker_url) == key
+               for p in self._players.values()):
+            raise ValueError("That Tracker is already verified for another player.")
+        return link
+
+    def submit_tracker(self, uid: int, raw: str) -> None:
+        link = self._available_tracker(uid, raw)
+        profile = self.get(uid)
+        previous = profile.pending_tracker_url
+        profile.pending_tracker_url = link
+        try:
+            self._save()
+        except Exception:
+            profile.pending_tracker_url = previous
+            raise
+
+    def verify_tracker(self, uid: int, raw: str, name: str, mmr: int, staff: int) -> PlayerProfile:
+        link = self._available_tracker(uid, raw)
+        profile = self.get(uid)
+        if profile.pending_tracker_url != link:
+            raise ValueError("That link does not match the pending submission. Check /profile.")
+        name = name.strip()
+        if staff == uid or not 1 <= len(name) <= 64 or not name.isprintable() or not 0 <= mmr <= 3000:
+            raise ValueError("A different admin must verify a valid name and current 2v2 MMR.")
+        place = (not profile.tracker_url and not profile.rank_checked
+                 and profile.rank in (None, Rank.E) and not profile.career_games and not profile.games_played)
+        previous = deepcopy(profile.__dict__)
+        profile.tracker_url = link
+        profile.pending_tracker_url = None
+        profile.rl_name = name
+        profile.tracker_verified_by = staff
+        profile.tracker_2v2_mmr = mmr
+        try:
+            if place:
+                return self.rank_check(uid, mmr, mmr_to_rank(mmr))
+            self._save()
+            return profile
+        except Exception:
+            profile.__dict__.update(previous)
+            raise
 
     def get_rank(self, user_id: int) -> Rank | None:
         return self.get(user_id).rank

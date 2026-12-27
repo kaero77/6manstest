@@ -157,3 +157,22 @@ Numeric settings are validated at startup. Invalid `QUEUE_SIZE`, `BOT_CHANNEL_ID
 See [DEPLOYMENT.md](DEPLOYMENT.md) for hosting expectations and backup/restore commands. The v1 matchmaking and series rules are implemented; host selection, live server permissions, command sync, and restore behavior still need deployment verification.
 
 Guild config (roles, channels) is stored in `data/guild.json`. Player data in `data/players.json`.
+
+## Rocket League Tracker
+
+In an enabled channel use `/linktracker` with your Rocket League Tracker profile URL.
+Submitting pauses queue access until staff review. You can correct a pending URL by resubmitting.
+The link appears on `/profile` for other players to see. Linking is optional.
+For the public `!rankcheck <URL>` alias, enable Message Content Intent in the Discord
+developer portal, set `ENABLE_PREFIX_RANKCHECK=1` in .env and restart.
+
+An admin other than the player must check ownership independently, open the pending
+link in `/profile`, and run `/verifytracker player link name doubles_mmr` with the
+current ranked 2v2 rating. A URL alone proves neither ownership nor rating.
+First verification places unranked or newly registered E players using the existing
+thresholds. Reverification preserves competitive progress. The displayed rating is a snapshot.
+
+Linked players confirm their Rocket League name when joining. Choose **Name changed**
+to pause joining and request another review, then use `/linktracker` if the URL changed.
+Discord renames have no effect. The bot cannot detect unreported changes or automatically
+fetch live ratings. Duplicate checks cover matching profile URLs, not alternate accounts.
