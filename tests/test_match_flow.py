@@ -93,6 +93,13 @@ class MatchFlow(IsolatedAsyncioTestCase):
     async def test_match_controls_are_private_and_linked_from_queue(self):
         match = await self.ready()
         self.assertEqual(match.text_channel_id, self.chat.id)
+        for member in self.members:
+            member.send.assert_awaited_once()
+            dm = member.send.await_args.kwargs
+            self.assertIn("Your 6 Mans match is ready", dm["embed"].description)
+            button, = dm["view"].children
+            self.assertEqual(button.label, "Join Match Voice")
+            self.assertEqual(button.url, f"https://discord.com/channels/{self.guild.id}/{self.lobby.id}")
         overwrites = self.guild.create_text_channel.await_args.kwargs["overwrites"]
         self.assertFalse(overwrites[self.guild.default_role].view_channel)
         for member in self.members:
@@ -108,6 +115,18 @@ class MatchFlow(IsolatedAsyncioTestCase):
             view = call.kwargs["view"]
             self.assertTrue(await view.interaction_check(self.click(self.members[0], self.chat)))
             self.assertFalse(await view.interaction_check(self.click(self.members[0], self.queue)))
+
+    async def test_blocked_match_ready_dm_does_not_cancel_lobby(self):
+        self.members[0].send.side_effect = discord.Forbidden(Mock(status=403, reason="DMs disabled"), "blocked")
+
+        match = await self.ready()
+
+        self.assertEqual(match.text_channel_id, self.chat.id)
+        self.assertEqual(self.cog.channels.get_match(match.match_id), match)
+        self.members[0].send.assert_awaited_once()
+        for member in self.members[1:]:
+            member.send.assert_awaited_once()
+        self.assertIn(f"<#{self.chat.id}>", self.queue.send.await_args.kwargs["content"])
 
     async def test_private_info_follows_team_selection_and_uses_queue_rank(self):
         self.cog.guild_store.set_channel_rank_link(100, 10, 90)

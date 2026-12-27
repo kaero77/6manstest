@@ -27,6 +27,7 @@ class LobbyTests(unittest.IsolatedAsyncioTestCase):
         self.channel.name = "queue"
         self.guild = self.channel.guild = MagicMock(spec=discord.Guild)
         self.guild.get_channel.return_value = None
+        self.guild.get_member.return_value = None
         self.text = MagicMock(spec=discord.TextChannel, id=11)
         self.guild.create_text_channel.return_value = self.text
         self.voice = self.guild.create_voice_channel.return_value
@@ -35,6 +36,7 @@ class LobbyTests(unittest.IsolatedAsyncioTestCase):
         self.voice.delete = AsyncMock()
         self.cog.bot = Mock()
         self.cog.bot.get_channel.return_value = self.channel
+        self.cog.bot.get_user.return_value = None
         self.interaction = MagicMock()
         self.interaction.channel = self.channel
         self.interaction.channel_id = 10
