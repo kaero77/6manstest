@@ -244,6 +244,12 @@ def rank_card_embed(
         value=f"**{profile.career_wins}W – {profile.career_losses}L**  ·  {profile.career_games} games",
         inline=True,
     )
+    if profile.tracker_url:
+        name = discord.utils.escape_markdown(profile.rl_name or "Unknown")
+        embed.add_field(name="ROCKET LEAGUE", inline=False,
+                        value=f"{name} | [Tracker]({profile.tracker_url}) | Last verified 2v2 {profile.tracker_2v2_mmr} MMR")
+    if profile.pending_tracker_url:
+        embed.add_field(name="AWAITING STAFF REVIEW", value=f"[Submitted Tracker]({profile.pending_tracker_url})", inline=False)
     _apply_footer(embed, "PLAYER PROFILE")
     return embed
 
