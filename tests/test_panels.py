@@ -113,8 +113,7 @@ class Panels(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await self.manager.refresh_panel(10))
         self.channel.send.assert_not_awaited()
 
-    async def test_panel_refresh_is_blocked_outside_bot_channel(self):
+    async def test_enabled_panel_outside_legacy_channel(self):
         self.manager.cog.config.bot_channel_id = 1513937364106477650
-        self.assertFalse(await self.manager.refresh_panel(10))
-        self.old.edit.assert_not_awaited()
-        self.channel.send.assert_not_awaited()
+        self.assertTrue(await self.manager.refresh_panel(10))
+        self.channel.send.assert_awaited_once()

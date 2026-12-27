@@ -115,14 +115,14 @@ class MatchFlow(IsolatedAsyncioTestCase):
         match = await self.ready()
         with patch("cogs.scrim.secrets.randbelow", return_value=7):
             await self.choose_balance()
-        self.assertEqual(match.private_match_name, "S000007")
-        self.assertEqual(match.private_match_password, "S000007")
+        self.assertEqual(match.private_match_name, "S0007")
+        self.assertEqual(match.private_match_password, "S0007")
         embeds = [call.kwargs["embed"] for call in self.chat.send.await_args_list]
         self.assertIn("Teams Locked", embeds[-3].title)
         self.assertIn("Private Match Info", embeds[-2].title)
-        self.assertEqual(embeds[-2].description.count("S000007"), 2)
+        self.assertEqual(embeds[-2].description.count("S0007"), 2)
         self.assertIn("Game 1", embeds[-1].title)
-        self.assertNotIn("S000007", str(self.queue.send.await_args_list))
+        self.assertNotIn("S0007", str(self.queue.send.await_args_list))
 
     async def test_same_random_draw_across_three_live_queues(self):
         matches = [ActiveMatch(str(i), i, [], channel_prefix="rank-x") for i in (10, 20, 30)]
@@ -137,8 +137,8 @@ class MatchFlow(IsolatedAsyncioTestCase):
 
         with patch("cogs.scrim.secrets.randbelow", return_value=42) as draw:
             await asyncio.gather(*(start(match) for match in matches))
-        self.assertEqual(draw.call_count, 3)
-        self.assertEqual({m.private_match_name for m in matches}, {"X000042", "X000043", "X000044"})
+        self.assertEqual([c.args[0] for c in draw.call_args_list], [10000, 9999, 9998])
+        self.assertEqual({m.private_match_name for m in matches}, {"X0042", "X0043", "X0044"})
         for match in matches:
             self.assertEqual(match.private_match_password, match.private_match_name)
 

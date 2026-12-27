@@ -56,7 +56,7 @@ class QueuePanelView(ChannelRestrictedViewMixin, discord.ui.View):
         super().__init__(timeout=None)
         self.cog = cog
         self.channel_id = channel_id
-        self.allowed_channel_id = cog.config.bot_channel_id
+        self.allowed_channel_id = channel_id
 
         join_btn = discord.ui.Button(
             emoji="➕",

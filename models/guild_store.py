@@ -102,20 +102,33 @@ class GuildStore:
         return dict(self._config(guild_id).rank_roles)
 
     def add_scrim_channel(self, guild_id: int, channel_id: int) -> None:
-        self._config(guild_id).scrim_channels.add(channel_id)
-        self._save()
+        channels = self._config(guild_id).scrim_channels
+        if channel_id in channels:
+            return
+        channels.add(channel_id)
+        try:
+            self._save()
+        except OSError:
+            channels.discard(channel_id)
+            raise
 
     def remove_scrim_channel(self, guild_id: int, channel_id: int) -> None:
         cfg = self._config(guild_id)
-        cfg.scrim_channels.discard(channel_id)
-        cfg.queue_panels.pop(channel_id, None)
-        self._save()
+        if channel_id not in cfg.scrim_channels:
+            return
+        cfg.scrim_channels.remove(channel_id)
+        panel = cfg.queue_panels.pop(channel_id, None)
+        try:
+            self._save()
+        except OSError:
+            cfg.scrim_channels.add(channel_id)
+            if panel is not None:
+                cfg.queue_panels[channel_id] = panel
+            raise
 
     def is_scrim_channel(self, guild_id: int, channel_id: int) -> bool:
-        cfg = self._config(guild_id)
-        if not cfg.scrim_channels:
-            return True
-        return channel_id in cfg.scrim_channels
+        cfg = self._guilds.get(guild_id)
+        return cfg is not None and channel_id in cfg.scrim_channels
 
     def list_scrim_channels(self, guild_id: int) -> list[int]:
         return sorted(self._config(guild_id).scrim_channels)

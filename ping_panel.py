@@ -37,7 +37,7 @@ class QueuePingView(ChannelRestrictedViewMixin, discord.ui.View):
         super().__init__(timeout=None)
         self.cog = cog
         self.channel_id = channel_id
-        self.allowed_channel_id = cog.config.bot_channel_id
+        self.allowed_channel_id = channel_id
 
         btn = discord.ui.Button(
             label="\U0001f514 Ping Queue",
@@ -103,7 +103,7 @@ class PingPanelCog(commands.Cog):
 
         scrim_cog.guild_store.set_ping_button(guild.id, interaction.channel_id, role_to_ping.id, cooldown_seconds)
         view = QueuePingView(scrim_cog, interaction.channel_id)
-        await send_to_allowed_channel(interaction.channel, scrim_cog.config.bot_channel_id, view=view)
+        await send_to_allowed_channel(interaction.channel, interaction.channel_id, view=view)
         self.bot.add_view(view)
 
         await interaction.response.send_message(

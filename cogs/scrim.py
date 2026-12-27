@@ -199,7 +199,10 @@ class ScrimCog(commands.Cog):
             entry["lobby_channel_id"] for entry in self.queue_manager.interrupted_matches()
         }
         for channel_id, players in self.queue_manager.persisted_queue_rosters().items():
-            if channel_id != self.config.bot_channel_id or channel_id in interrupted_channels:
+            channel = self.bot.get_channel(channel_id)
+            if not isinstance(channel, discord.TextChannel):
+                continue
+            if channel_id in interrupted_channels or not self.guild_store.is_scrim_channel(channel.guild.id, channel_id):
                 self.queue_manager.clear_queue_roster(channel_id)
                 continue
             valid_players = [player for player in players if self.store.get(player.user_id).rank is not None]
@@ -225,7 +228,7 @@ class ScrimCog(commands.Cog):
 
             cleaned = True
             for channel_id in entry["channel_ids"]:
-                if channel_id in (entry["lobby_channel_id"], self.config.bot_channel_id):
+                if channel_id == entry["lobby_channel_id"] or self.guild_store.is_scrim_channel(guild.id, channel_id):
                     continue
                 channel = guild.get_channel(channel_id)
                 if channel is None:
@@ -240,7 +243,7 @@ class ScrimCog(commands.Cog):
 
             terminal = entry["terminal"] or self.match_history.get_result(match_id) is not None
             queue_channel = guild.get_channel(entry["lobby_channel_id"])
-            if isinstance(queue_channel, discord.TextChannel) and entry["lobby_channel_id"] == self.config.bot_channel_id:
+            if isinstance(queue_channel, discord.TextChannel) and self.guild_store.is_scrim_channel(guild.id, entry["lobby_channel_id"]):
                 if terminal:
                     notice = f"Match `{match_id}` had already ended before restart; leftover scrim channels were cleaned up."
                 else:
@@ -249,7 +252,7 @@ class ScrimCog(commands.Cog):
                         "players should rejoin the queue."
                     )
                 try:
-                    await send_to_allowed_channel(queue_channel, self.config.bot_channel_id, notice)
+                    await send_to_allowed_channel(queue_channel, entry["lobby_channel_id"], notice)
                 except discord.HTTPException:
                     logger.exception("Could not announce restart recovery for %s", match_id)
 
@@ -391,7 +394,7 @@ class ScrimCog(commands.Cog):
                 match.lobby_message_id = lobby_message.id
                 try:
                     await send_to_allowed_channel(
-                        channel, self.config.bot_channel_id,
+                        channel, channel.id,
                         f"Match `{match.match_id}` is ready. Players, join <#{text_ch.id}> for voice check and voting.",
                     )
                 except discord.HTTPException:
@@ -426,7 +429,7 @@ class ScrimCog(commands.Cog):
             await interaction.response.defer(ephemeral=True, thinking=True)
             if announcement:
                 try:
-                    await send_to_allowed_channel(channel, self.config.bot_channel_id, announcement)
+                    await send_to_allowed_channel(channel, channel.id, announcement)
                 except discord.HTTPException:
                     logger.exception("Could not announce the final join in %s", channel.id)
             await self._begin_lobby(channel, players)
@@ -435,7 +438,7 @@ class ScrimCog(commands.Cog):
             logger.exception("Lobby setup failed for queue %s", channel.id)
             message = "Lobby setup failed. Players are still queued. A queued player can press Join to retry."
             try:
-                await send_to_allowed_channel(channel, self.config.bot_channel_id, message)
+                await send_to_allowed_channel(channel, channel.id, message)
             except discord.HTTPException:
                 logger.exception("Failed to notify queue %s", channel.id)
         finally:
@@ -450,7 +453,7 @@ class ScrimCog(commands.Cog):
         if queue:
             try:
                 await send_to_allowed_channel(
-                    queue, self.config.bot_channel_id, f"Match {match.match_id} cancelled without MMR changes. {reason}"
+                    queue, match.lobby_channel_id, f"Match {match.match_id} cancelled without MMR changes. {reason}"
                 )
             except discord.HTTPException:
                 logger.exception("Could not announce cancellation of %s", match.match_id)
@@ -632,7 +635,7 @@ class ScrimCog(commands.Cog):
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
         if (not self.queue_manager or not isinstance(message.channel, discord.TextChannel)
-                or message.guild is None or message.channel.id != self.config.bot_channel_id):
+                or message.guild is None or not self.guild_store.is_scrim_channel(message.guild.id, message.channel.id)):
             return
         # Ignore our own panels even if tracking the replacement failed.
         if message.author.id == self.bot.user.id and any(
@@ -744,15 +747,15 @@ class ScrimCog(commands.Cog):
             int(code[1:])
             for other in self.channels.all_active_matches()
             for code in (other.private_match_name, other.private_match_password)
-            if code and code.startswith(prefix) and len(code) == 7 and code[1:].isdecimal()
+            if code and code.startswith(prefix) and len(code) == 5 and code[1:].isdecimal()
         }
         # Pick an index in the free numbers, then skip the occupied slots.
-        number = secrets.randbelow(1_000_000 - len(used))
+        number = secrets.randbelow(10_000 - len(used))
         for taken in sorted(used):
             if taken > number:
                 break
             number += 1
-        match.private_match_name = match.private_match_password = f"{prefix}{number:06d}"
+        match.private_match_name = match.private_match_password = f"{prefix}{number:04d}"
 
     async def _finalize_teams_and_create_channels(self, guild: discord.Guild, match: ActiveMatch) -> None:
         match.state = MatchState.ACTIVE
@@ -950,7 +953,7 @@ class ScrimCog(commands.Cog):
             channel = guild.get_channel(cid) if cid else None
             if channel:
                 try:
-                    allowed_id = match.text_channel_id if cid == match.text_channel_id else self.config.bot_channel_id
+                    allowed_id = match.text_channel_id if cid == match.text_channel_id else match.lobby_channel_id
                     await send_to_allowed_channel(channel, allowed_id, message)
                 except discord.HTTPException:
                     logger.exception("Could not report result problem in %s", cid)
@@ -1061,10 +1064,10 @@ class ScrimCog(commands.Cog):
             return fallback
         try:
             try:
-                await send_to_allowed_channel(lobby, self.config.bot_channel_id, embeds=result_embeds)
+                await send_to_allowed_channel(lobby, match.lobby_channel_id, embeds=result_embeds)
             except discord.HTTPException:
                 logger.exception("Could not publish result embed for %s", match.match_id)
-                await send_to_allowed_channel(lobby, self.config.bot_channel_id, fallback)
+                await send_to_allowed_channel(lobby, match.lobby_channel_id, fallback)
                 return fallback
 
             notices = []
@@ -1077,7 +1080,7 @@ class ScrimCog(commands.Cog):
             if role_notifications:
                 notices.append("\n".join(role_notifications))
             if notices:
-                await send_to_allowed_channel(lobby, self.config.bot_channel_id, "\n".join(notices))
+                await send_to_allowed_channel(lobby, match.lobby_channel_id, "\n".join(notices))
             return f"{summary} Results posted in the queue channel."
         except discord.HTTPException:
             logger.exception("Discord announcement failed after saving %s", match.match_id)
@@ -1572,7 +1575,7 @@ class ScrimCog(commands.Cog):
         if lobby:
             await send_to_allowed_channel(
                 lobby,
-                self.config.bot_channel_id,
+                match.lobby_channel_id,
                 f"Staff review requested for match {match_id} in <#{match.text_channel_id}>.",
             )
 
@@ -1682,7 +1685,7 @@ class ScrimCog(commands.Cog):
     @app_commands.command(name="help", description="Open the player guide and quick-start steps")
     async def help(self, interaction: discord.Interaction) -> None:
         staff = is_owner_or_admin(interaction)
-        view = HelpView(is_staff=staff)
+        view = HelpView(is_staff=staff, channel_id=interaction.channel_id)
         view.command_interaction = interaction
         await interaction.response.send_message(
             embed=help_embed("start", is_staff=staff),
@@ -2643,17 +2646,31 @@ class ScrimCog(commands.Cog):
     async def register(self, interaction: discord.Interaction) -> None:
         await self.handle_register(interaction)
 
-    setup = app_commands.Group(name="setup", description="Configure the scrim bot (admin)")
+    setup = app_commands.Group(name="setup", description="Configure the scrim bot (admin)", default_permissions=discord.Permissions(manage_guild=True))
 
-    @setup.command(name="queuepanel", description="Post or refresh queue panel in this channel")
+    async def _enable_channel(self, interaction: discord.Interaction) -> bool:
+        if not isinstance(interaction.channel, discord.TextChannel) or interaction.guild is None:
+            return False
+        try:
+            self.guild_store.add_scrim_channel(interaction.guild.id, interaction.channel_id)
+        except OSError:
+            logger.exception("Cannot save channel setup")
+            await interaction.response.send_message("Could not save channel settings. Try again.", ephemeral=True)
+            return False
+        return True
+
+    @setup.command(name="queuepanel", description="Enable this channel and post or refresh its queue panel")
     @app_commands.default_permissions(manage_guild=True)
     async def setup_queue_panel(self, interaction: discord.Interaction) -> None:
-        if not isinstance(interaction.channel, discord.TextChannel) or interaction.guild is None:
+        if not await self._enable_channel(interaction):
             return
-        self.guild_store.add_scrim_channel(interaction.guild.id, interaction.channel_id)
         await interaction.response.defer(ephemeral=True)
         posted = self.queue_manager and await self.queue_manager.create_panel(interaction.channel)
-        await interaction.followup.send("Queue panel posted." if posted else "Could not post the queue panel.", ephemeral=True)
+        await interaction.followup.send(
+            "Channel enabled and queue panel posted." if posted else
+            "Channel enabled, but the panel could not be posted. Run `/setup validate` here and retry.",
+            ephemeral=True,
+        )
 
     @setup.command(name="scrimcategory", description="Category where temporary scrim channels are created")
     @app_commands.default_permissions(manage_guild=True)
@@ -2675,19 +2692,13 @@ class ScrimCog(commands.Cog):
         self.guild_store.remove_rank_role(interaction.guild.id, Rank(rank.value))
         await interaction.response.send_message(f"Removed linked role for Rank {rank.value}.", ephemeral=True)
 
-    @setup.command(name="scrimchannel", description="Enable 6-mans in the configured bot channel")
+    @setup.command(name="scrimchannel", description="Enable bot commands in this text channel")
     @app_commands.default_permissions(manage_guild=True)
     async def setup_scrim_channel(self, interaction: discord.Interaction) -> None:
-        if interaction.channel_id != self.config.bot_channel_id:
-            await interaction.response.send_message(
-                f"This bot only runs queues in <#{self.config.bot_channel_id}>. "
-                "Set `BOT_CHANNEL_ID` and restart the bot to use a different channel.",
-                ephemeral=True,
-            )
+        if not await self._enable_channel(interaction):
             return
-        self.guild_store.add_scrim_channel(interaction.guild.id, interaction.channel_id)
         await interaction.response.send_message(
-            "The configured bot channel is enabled for 6-mans.", ephemeral=True
+            "Enabled this channel. Run `/setup queuepanel` here to post the queue.", ephemeral=True
         )
 
     @setup.command(name="removescrimchannel", description="Disable 6-man queues in this channel")
@@ -2695,8 +2706,25 @@ class ScrimCog(commands.Cog):
     async def remove_scrim_channel(self, interaction: discord.Interaction) -> None:
         if await self._reject_opening(interaction, interaction.channel_id):
             return
-        self.guild_store.remove_scrim_channel(interaction.guild.id, interaction.channel_id)
+        if self.channels.get_matches_for_channel(interaction.channel_id):
+            await interaction.response.send_message("Finish or cancel active matches before disabling this channel.", ephemeral=True)
+            return
+        try:
+            self.guild_store.remove_scrim_channel(interaction.guild.id, interaction.channel_id)
+        except OSError:
+            logger.exception("Cannot disable channel")
+            await interaction.response.send_message("Could not save channel settings. Try again.", ephemeral=True)
+            return
         self.channels.clear(interaction.channel_id)
+        if self.queue_manager:
+            try:
+                self.queue_manager.clear_queue_roster(interaction.channel_id)
+            except sqlite3.Error:
+                logger.exception("Could not clear disabled channel roster")
+                await interaction.response.send_message(
+                    "Channel disabled. Retry roster cleanup before re-enabling it.", ephemeral=True
+                )
+                return
         await interaction.response.send_message("This channel is no longer enabled for 6-mans.", ephemeral=True)
 
     @setup.command(name="list", description="Show bot configuration")
@@ -2710,15 +2738,10 @@ class ScrimCog(commands.Cog):
         channels = self.guild_store.list_scrim_channels(gid)
         if channels:
             embed.add_field(
-                name="Saved Scrim Channels",
+                name="Enabled Channels",
                 value="\n".join(f"<#{cid}>" for cid in channels),
                 inline=False,
             )
-        embed.add_field(
-            name="Active Queue Channel",
-            value=f"<#{self.config.bot_channel_id}> (the only channel enabled by the current bot policy)",
-            inline=False,
-        )
         panels = self.guild_store.all_queue_panels(gid)
         if panels:
             embed.add_field(name="Queue Panels", value="\n".join(f"<#{cid}>" for cid in panels), inline=False)
@@ -2760,6 +2783,7 @@ class ScrimCog(commands.Cog):
             interaction.guild.me,
             self.config,
             self.guild_store,
+            channel_id=interaction.channel_id,
             member_intent=self.bot.intents.members,
             voice_state_intent=self.bot.intents.voice_states,
         )

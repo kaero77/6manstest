@@ -2,6 +2,7 @@
 
 import discord
 
+from services.channel_policy import ChannelRestrictedViewMixin
 from services.embeds import COLOR_BLURPLE, apply_branding
 
 HELP_CONTENT = {
@@ -70,8 +71,9 @@ class HelpTopicSelect(discord.ui.Select):
         await interaction.response.edit_message(embed=help_embed(selected, is_staff=self.is_staff), view=self.view)
 
 
-class HelpView(discord.ui.View):
-    def __init__(self, *, is_staff: bool) -> None:
+class HelpView(ChannelRestrictedViewMixin, discord.ui.View):
+    def __init__(self, *, is_staff: bool, channel_id: int | None = None) -> None:
+        self.allowed_channel_id = channel_id
         super().__init__(timeout=300)
         self.add_item(HelpTopicSelect(is_staff=is_staff))
 

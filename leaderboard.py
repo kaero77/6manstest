@@ -192,12 +192,13 @@ class LeaderboardView(ChannelRestrictedViewMixin, discord.ui.View):
         guild_id: int,
         all_profiles: list[PlayerProfile],
         rank_value: str,
+        channel_id: int | None = None,
         stat: str = "mmr",
         page: int = 1,
     ) -> None:
         super().__init__(timeout=300)
         self.cog = cog
-        self.allowed_channel_id = cog.bot.config.bot_channel_id
+        self.allowed_channel_id = channel_id if channel_id is not None else cog.bot.config.bot_channel_id
         self.guild_id = guild_id
         self._all = all_profiles
         self.rank_value = rank_value
@@ -351,6 +352,6 @@ class LeaderboardCog(commands.Cog):
         embed = _leaderboard_embed(rank_value, page_profiles, 1, total_pages, "mmr", season_key)
         attachment = await _leaderboard_file(interaction.guild, page_profiles, season_key=season_key)
 
-        view = LeaderboardView(self, interaction.guild.id, all_profiles, rank_value)
+        view = LeaderboardView(self, interaction.guild.id, all_profiles, rank_value, interaction.channel_id)
         view.message = await interaction.followup.send(embed=embed, file=attachment, view=view)
 
