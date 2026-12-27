@@ -1,5 +1,5 @@
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -23,6 +23,7 @@ class PlayerProfile:
     rank_checked: bool = False
     checked_mmr: int | None = None
     scrim_mmr: int | None = None
+    mmr_by_rank: dict[str, int] = field(default_factory=dict)
     rank_checked_at: str | None = None
     games_played: int = 0
     wins: int = 0
@@ -49,6 +50,8 @@ class PlayerProfile:
 
     @property
     def effective_mmr(self) -> int:
+        if self.rank is not None and self.rank.value in self.mmr_by_rank:
+            return int(self.mmr_by_rank[self.rank.value])
         if self.scrim_mmr is not None:
             return self.scrim_mmr
         if self.checked_mmr is not None:
@@ -57,12 +60,20 @@ class PlayerProfile:
             return RANK_MMR[self.rank]
         return 0
 
+    def mmr_for_rank(self, rank: Rank) -> int:
+        if rank.value in self.mmr_by_rank:
+            return int(self.mmr_by_rank[rank.value])
+        if rank == self.rank:
+            return self.effective_mmr
+        return RANK_MMR.get(rank, 0)
+
     def to_dict(self) -> dict:
         return {
             "rank": self.rank.value if self.rank else None,
             "rank_checked": self.rank_checked,
             "checked_mmr": self.checked_mmr,
             "scrim_mmr": self.scrim_mmr,
+            "mmr_by_rank": self.mmr_by_rank,
             "rank_checked_at": self.rank_checked_at,
             "games_played": self.games_played,
             "wins": self.wins,
@@ -93,6 +104,8 @@ class PlayerProfile:
             rank_checked=data.get("rank_checked", False),
             checked_mmr=data.get("checked_mmr"),
             scrim_mmr=data.get("scrim_mmr"),
+            mmr_by_rank={str(k): max(0, int(v)) for k, v in data.get("mmr_by_rank", {}).items()
+                         if str(k) in {r.value for r in Rank}},
             rank_checked_at=data.get("rank_checked_at"),
             games_played=data.get("games_played", 0),
             wins=data.get("wins", 0),
@@ -118,6 +131,10 @@ class PlayerProfile:
         # independent from future MMR changes.
         if profile.rank in {Rank.S, Rank.X} and profile.scrim_mmr is None and profile.checked_mmr is None:
             profile.scrim_mmr = RANK_MMR[profile.rank]
+        if profile.rank is not None and profile.rank.value not in profile.mmr_by_rank:
+            profile.mmr_by_rank[profile.rank.value] = (profile.scrim_mmr if profile.scrim_mmr is not None
+                                                        else profile.checked_mmr if profile.checked_mmr is not None
+                                                        else RANK_MMR.get(profile.rank, 0))
         profile.peak_mmr = max(profile.peak_mmr, profile.effective_mmr)
         return profile
 
@@ -193,8 +210,11 @@ class PlayerStore:
         profile.rank_checked = True
         profile.checked_mmr = mmr
         profile.scrim_mmr = mmr
+        profile.mmr_by_rank[rank.value] = max(0, int(mmr))
         profile.rank_checked_at = datetime.now(UTC).isoformat()
         profile.rank = rank
+        if rank is not None:
+            profile.mmr_by_rank[rank.value] = max(0, int(mmr))
         self._track_peaks(profile)
         profile.games_played = 0
         profile.wins = 0
@@ -242,6 +262,8 @@ class PlayerStore:
         self._ensure_season(profile)
         before_mmr = profile.effective_mmr
         profile.scrim_mmr = max(0, before_mmr + delta)
+        if profile.rank is not None:
+            profile.mmr_by_rank[profile.rank.value] = profile.scrim_mmr
         self._track_peaks(profile)
         profile.season_mmr_delta += profile.scrim_mmr - before_mmr
         self._save()
@@ -314,7 +336,8 @@ class PlayerStore:
         self._ensure_season(profile)
         profile.peak_mmr = max(profile.peak_mmr, profile.effective_mmr)
 
-    def record_game(self, user_id: int, won: bool, *, mmr_delta: int | None = None) -> PlayerProfile:
+    def record_game(self, user_id: int, won: bool, *, mmr_delta: int | None = None,
+                    queue_rank: Rank | None = None) -> PlayerProfile:
         profile = self.get(user_id)
         self._ensure_season(profile)
         profile.games_played += 1
@@ -322,22 +345,28 @@ class PlayerStore:
         profile.season_games += 1
         delta = mmr_delta if mmr_delta is not None else (self.MMR_WIN if won else self.MMR_LOSS)
         delta = max(0, int(delta))
-        before_mmr = profile.effective_mmr
+        active_rank = queue_rank or profile.rank
+        before_mmr = profile.mmr_for_rank(active_rank) if active_rank is not None else profile.effective_mmr
         if won:
             profile.wins += 1
             profile.career_wins += 1
             profile.season_wins += 1
             profile.current_streak = profile.current_streak + 1 if profile.current_streak > 0 else 1
-            profile.scrim_mmr = before_mmr + delta
+            after_mmr = before_mmr + delta
         else:
             profile.losses += 1
             profile.career_losses += 1
             profile.season_losses += 1
             profile.current_streak = profile.current_streak - 1 if profile.current_streak < 0 else -1
-            profile.scrim_mmr = max(0, before_mmr - delta)
+            after_mmr = max(0, before_mmr - delta)
         profile.best_win_streak = max(profile.best_win_streak, profile.current_streak)
-        actual_delta = profile.effective_mmr - before_mmr
-        self._track_peaks(profile)
+        if active_rank is not None:
+            profile.mmr_by_rank[active_rank.value] = after_mmr
+            if active_rank == profile.rank:
+                profile.scrim_mmr = after_mmr
+        actual_delta = after_mmr - before_mmr
+        if active_rank == profile.rank:
+            self._track_peaks(profile)
         profile.season_mmr_delta += actual_delta
         self._save()
         return profile
@@ -347,6 +376,8 @@ class PlayerStore:
         self._ensure_season(profile)
         before_mmr = profile.effective_mmr
         profile.scrim_mmr = max(0, int(mmr))
+        if profile.rank is not None:
+            profile.mmr_by_rank[profile.rank.value] = profile.scrim_mmr
         self._track_peaks(profile)
         profile.season_mmr_delta += profile.scrim_mmr - before_mmr
         self._save()
@@ -409,6 +440,7 @@ class PlayerStore:
         self._ensure_season(profile)
         profile.rank = nxt
         profile.scrim_mmr = RANK_MMR[nxt]
+        profile.mmr_by_rank[nxt.value] = profile.scrim_mmr
         profile.season_mmr_delta += profile.scrim_mmr - before_mmr
         self._track_peaks(profile)
         profile.games_played = 0
@@ -464,6 +496,7 @@ class PlayerStore:
         self._ensure_season(profile)
         profile.rank = new_rank
         profile.scrim_mmr = RANK_MMR.get(new_rank, profile.effective_mmr)
+        profile.mmr_by_rank[new_rank.value] = profile.scrim_mmr
         profile.season_mmr_delta += profile.scrim_mmr - before_mmr
         self._track_peaks(profile)
         profile.games_played = 0
@@ -476,7 +509,9 @@ class PlayerStore:
         return profile
 
     def players_with_rank(self, rank: Rank) -> list[PlayerProfile]:
-        return [p for p in self._players.values() if p.rank == rank]
+        return [replace(p, rank=rank, scrim_mmr=p.mmr_for_rank(rank))
+                for p in self._players.values()
+                if p.rank == rank or rank.value in p.mmr_by_rank]
 
     def all_profiles(self) -> list[PlayerProfile]:
         return list(self._players.values())
@@ -486,6 +521,7 @@ class PlayerStore:
         return {
             "rank": profile.rank.value if profile.rank else None,
             "scrim_mmr": profile.effective_mmr,
+            "mmr_by_rank": dict(profile.mmr_by_rank),
             "games_played": profile.games_played,
             "wins": profile.wins,
             "losses": profile.losses,
@@ -510,6 +546,9 @@ class PlayerStore:
         profile = self.get(user_id)
         profile.rank = Rank(snapshot["rank"]) if snapshot.get("rank") else None
         profile.scrim_mmr = max(0, int(snapshot["scrim_mmr"]))
+        profile.mmr_by_rank = {str(k): max(0, int(v)) for k, v in snapshot.get("mmr_by_rank", {}).items()}
+        if profile.rank is not None and profile.rank.value not in profile.mmr_by_rank:
+            profile.mmr_by_rank[profile.rank.value] = profile.scrim_mmr
         profile.games_played = int(snapshot.get("games_played", profile.games_played))
         profile.wins = int(snapshot.get("wins", profile.wins))
         profile.losses = int(snapshot.get("losses", profile.losses))

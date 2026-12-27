@@ -130,10 +130,12 @@ class Results(unittest.IsolatedAsyncioTestCase):
     async def test_history_uses_applied_loss_at_zero(self):
         self.prepare_game()
         self.cog.store.rank_check(1, 2, Rank.E)
+        self.m.players[1].rank = Rank.E
+        self.m.players[1].scrim_mmr = 2
         await self.cog._finalize_match_winner(self.i.guild, self.m, TeamSide.BLUE)
         rows = self.cog.match_history.get_result("game")["players"]
         self.assertEqual(next(r for r in rows if r["user_id"] == 1)["delta"], 2)
-        self.assertEqual(self.cog.store.get(1).effective_mmr, 0)
+        self.assertEqual(self.cog.store.get(1).mmr_for_rank(Rank.E), 0)
 
     async def test_existing_correct_tier_is_retained(self):
         member = self.i.guild.get_member.return_value
@@ -284,6 +286,8 @@ class Results(unittest.IsolatedAsyncioTestCase):
         self.i.followup.send = AsyncMock()
         self.cog._apply_rank_role = AsyncMock()
         self.cog.store.rank_check(4, 1149, Rank.E)
+        self.m.players[4].rank = Rank.E
+        self.m.players[4].scrim_mmr = 1149
         before = self.cog.store.snapshot(4)
         await self.cog._finalize_match_winner(self.i.guild, self.m, TeamSide.BLUE)
         promoted = PlayerStore(self.cog.store.path).get(4)

@@ -70,6 +70,21 @@ class PlayerProgressionTests(unittest.TestCase):
     def tearDown(self):
         self.tempdir.cleanup()
 
+    def test_lower_tier_queue_updates_only_that_tiers_mmr_and_ladder(self):
+        self.store.rank_check(900, 1760, Rank.A)
+        start_a = self.store.get(900).mmr_for_rank(Rank.A)
+        self.assertEqual(self.store.get(900).mmr_for_rank(Rank.B), 1600)
+        self.store.record_game(900, True, mmr_delta=10, queue_rank=Rank.B)
+        profile = self.store.get(900)
+        self.assertEqual(profile.mmr_for_rank(Rank.A), start_a)
+        self.assertEqual(profile.mmr_for_rank(Rank.B), 1610)
+        self.assertEqual(self.store.players_with_rank(Rank.B)[0].effective_mmr, 1610)
+        snapshot = self.store.snapshot(900)
+        self.store.record_game(900, False, mmr_delta=20, queue_rank=Rank.B)
+        self.store.restore_snapshot(900, snapshot)
+        self.assertEqual(self.store.get(900).mmr_for_rank(Rank.B), 1610)
+        self.assertEqual(self.store.get(900).mmr_for_rank(Rank.A), start_a)
+
     def test_record_game_tracks_peak_career_and_season(self):
         self.store.rank_check(1, 1200, Rank.D)
         profile = self.store.record_game(1, True, mmr_delta=13)
@@ -142,7 +157,7 @@ class PlayerProgressionTests(unittest.TestCase):
         self.assertEqual(self.store.get(10).effective_mmr, 1200)
         self.store.set_mmr(10, 1050)
         self.assertEqual(self.store.try_auto_demote(10), Rank.E)
-        self.assertEqual(self.store.get(10).effective_mmr, 1050)
+        self.assertEqual(self.store.get(10).effective_mmr, 1150)
 
     def test_rlcs_classification_does_not_change_mmr_ladder(self):
         self.store.set_rank(12, Rank.D)

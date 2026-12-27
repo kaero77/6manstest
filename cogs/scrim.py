@@ -283,16 +283,36 @@ class ScrimCog(commands.Cog):
             return False
         return self.guild_store.is_scrim_channel(interaction.guild.id, interaction.channel.id)
 
-    def _make_queued_player(self, user: discord.User | discord.Member) -> QueuedPlayer | None:
+    def _make_queued_player(self, user: discord.User | discord.Member,
+                            queue_rank: Rank | None = None) -> QueuedPlayer | None:
         profile = self.store.get(user.id)
         if profile.rank is None:
+            return None
+        queue_rank = queue_rank or profile.rank
+        order = [Rank.E, Rank.D, Rank.C, Rank.B, Rank.A, Rank.X, Rank.S]
+        if queue_rank not in order or profile.rank not in order or order.index(profile.rank) - order.index(queue_rank) not in (0, 1):
             return None
         return QueuedPlayer(
             user_id=user.id,
             display_name=user.display_name,
-            rank=profile.rank,
-            scrim_mmr=profile.effective_mmr,
+            rank=queue_rank,
+            scrim_mmr=profile.mmr_for_rank(queue_rank),
         )
+
+    def _queue_rank_for_channel(self, guild: discord.Guild, channel_id: int, member) -> Rank | None:
+        role_id = self.guild_store.get_channel_rank_link(guild.id, channel_id)
+        if not isinstance(role_id, int):
+            store = getattr(self, "store", None)
+            return store.get(member.id).rank if store is not None else None
+        for rank in Rank:
+            if self.guild_store.get_rank_role(guild.id, rank) == role_id:
+                return rank
+        role = guild.get_role(role_id)
+        if role and isinstance(role.name, str):
+            label = re.search(r"\brank[\s_-]*([A-ESX])\b", role.name, re.IGNORECASE)
+            if label:
+                return Rank(label.group(1).upper())
+        return None
 
     async def _apply_rank_role(self, member: discord.Member, rank: Rank | None) -> None:
         roles = self.guild_store.all_rank_roles(member.guild.id)
@@ -845,12 +865,16 @@ class ScrimCog(commands.Cog):
         """Write through the shared ranking and history stores without yielding."""
         winners = match.team_orange if winner == TeamSide.ORANGE else match.team_blue
         losers = match.team_blue if winner == TeamSide.ORANGE else match.team_orange
-        pre_mmr = {uid: snapshot["scrim_mmr"] for uid, snapshot in pre_profiles.items()}
+        # Team balancing uses the queued snapshot; rating deltas/history use the
+        # player's current rating in the specific queue tier.
+        queued_mmr = {player.user_id: player.mmr for player in match.players}
+        pre_mmr = {player.user_id: self.store.get(player.user_id).mmr_for_rank(player.rank)
+                   for player in match.players}
 
         winner_ids = [p.user_id for p in winners]
         loser_ids = [p.user_id for p in losers]
-        winner_avg = team_average_mmr(winner_ids, pre_mmr)
-        loser_avg = team_average_mmr(loser_ids, pre_mmr)
+        winner_avg = team_average_mmr(winner_ids, queued_mmr)
+        loser_avg = team_average_mmr(loser_ids, queued_mmr)
 
         promotions: list[str] = []
         demotions: list[str] = []
@@ -861,30 +885,32 @@ class ScrimCog(commands.Cog):
         player_records: list[dict] = []
         for player in winners:
             delta = calculate_mmr_delta(True, winner_avg, loser_avg)
-            profile = self.store.record_game(player.user_id, won=True, mmr_delta=delta)
+            profile = self.store.record_game(player.user_id, won=True, mmr_delta=delta, queue_rank=player.rank)
             player_records.append({
                 "user_id": player.user_id, "pre_mmr": pre_mmr[player.user_id],
-                "delta": abs(profile.effective_mmr - pre_mmr[player.user_id]),
+                "delta": abs(profile.mmr_for_rank(player.rank) - pre_mmr[player.user_id]),
+                "queue_rank": player.rank.value,
                 "won": True, "pre_profile": pre_profiles[player.user_id],
             })
-            promoted = self.store.try_auto_promote(player.user_id)
+            promoted = self.store.try_auto_promote(player.user_id) if player.rank == profile.rank else None
             if promoted:
                 promotions.append(f"<@{player.user_id}> \u2191 Rank {promoted.value}")
                 promoted_ids.add(player.user_id)
 
         for player in losers:
             delta = calculate_mmr_delta(False, loser_avg, winner_avg)
-            profile = self.store.record_game(player.user_id, won=False, mmr_delta=delta)
+            profile = self.store.record_game(player.user_id, won=False, mmr_delta=delta, queue_rank=player.rank)
             player_records.append({
                 "user_id": player.user_id, "pre_mmr": pre_mmr[player.user_id],
-                "delta": abs(profile.effective_mmr - pre_mmr[player.user_id]),
+                "delta": abs(profile.mmr_for_rank(player.rank) - pre_mmr[player.user_id]),
+                "queue_rank": player.rank.value,
                 "won": False, "pre_profile": pre_profiles[player.user_id],
             })
-            demoted = self.store.try_auto_demote(player.user_id)
+            demoted = self.store.try_auto_demote(player.user_id) if player.rank == profile.rank else None
             if demoted:
                 demotions.append(f"<@{player.user_id}> \u2193 Rank {demoted.value}")
                 demoted_ids.add(player.user_id)
-            promoted = self.store.try_auto_promote(player.user_id)
+            promoted = self.store.try_auto_promote(player.user_id) if player.rank == profile.rank else None
             if promoted:
                 promotions.append(f"<@{player.user_id}> \u2191 Rank {promoted.value}")
                 promoted_ids.add(player.user_id)
@@ -900,7 +926,7 @@ class ScrimCog(commands.Cog):
 
         # Save to match history
         for record in player_records:
-            record["post_mmr"] = self.store.get(record["user_id"]).effective_mmr
+            record["post_mmr"] = self.store.get(record["user_id"]).mmr_for_rank(Rank(record["queue_rank"]))
             record["delta"] = abs(record["post_mmr"] - record["pre_mmr"])
         self.match_history.add_result(MatchResult(
             match_id=match.match_id,
@@ -1097,7 +1123,8 @@ class ScrimCog(commands.Cog):
             await interaction.response.send_message("This channel is not enabled for 6-mans.", ephemeral=True)
             return
 
-        player = self._make_queued_player(interaction.user)
+        queue_rank = self._queue_rank_for_channel(channel.guild, channel_id, interaction.user)
+        player = self._make_queued_player(interaction.user, queue_rank)
         if player is None:
             await interaction.response.send_message(
                 "You need a rank before joining. New players can use `/register`; otherwise ask staff for a rank check.",
@@ -2348,7 +2375,8 @@ class ScrimCog(commands.Cog):
         if self.queue_manager is None:
             await interaction.response.send_message("Queue storage is unavailable. No change was made.", ephemeral=True)
             return
-        queued_player = self._make_queued_player(player)
+        queue_rank = self._queue_rank_for_channel(interaction.guild, channel_id, player)
+        queued_player = self._make_queued_player(player, queue_rank)
         if queued_player is None:
             await interaction.response.send_message("That player needs a rank before staff can add them.", ephemeral=True)
             return
