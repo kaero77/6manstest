@@ -1,4 +1,5 @@
 import asyncio
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase
@@ -267,6 +268,25 @@ class MatchFlow(IsolatedAsyncioTestCase):
         await self.cog._cancel_match(self.guild, match)
         self.lobby.delete.assert_awaited_once()
         self.assertFalse(self.cog.match_history.recent_results())
+
+    async def test_decline_and_voice_deadline_record_observed_reliability_events(self):
+        panel = QueuePanelView(self.cog, 10)
+        for member in self.members:
+            await panel.children[0].callback(self.click(member, self.queue))
+        match, = self.cog.channels.all_active_matches()
+        interaction = self.click(self.members[0], self.chat)
+        await self.cog.handle_decline(interaction, match.match_id)
+        summary = self.cog.queue_manager.reliability_summary(self.guild.id, self.members[0].id)
+        self.assertEqual(summary["declined_match"], 1)
+
+        panel = QueuePanelView(self.cog, 10)
+        for member in self.members:
+            await panel.children[0].callback(self.click(member, self.queue))
+        match, = self.cog.channels.all_active_matches()
+        match.voice_check_deadline_at = datetime.now(UTC) - timedelta(seconds=60)
+        await self.cog._lobby_timeout(self.guild, match.match_id)
+        totals = self.cog.queue_manager.reliability_event_counts(self.guild.id)
+        self.assertEqual(totals["missed_lobby"], 6)
 
     async def test_manual_selection_and_disputed_result(self):
         match = await self.ready()

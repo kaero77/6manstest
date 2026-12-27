@@ -27,6 +27,7 @@ HELP_CONTENT = {
         "📈 Ranks & Player Stats",
         (
             "E–A follow MMR; staff assign S and X. Use `/profile`, `/leaderboard`, `/season`, `/matchhistory`, `/matchups`, `/compare`, or `/achievements` for stats. "
+            "After a match, `/matchfeedback` privately sends feedback or an issue report to staff. "
             "MMR changes only after a confirmed result. See `/rules` for rank details."
         ),
     ),
@@ -34,7 +35,7 @@ HELP_CONTENT = {
         "🛠️ Staff Setup & Match Help",
         (
             "Set up a panel with `/setup queuepanel`, then run `/setup validate` for permissions and role checks. "
-            "Use `/staffoverview` and `/queueanalytics` for operational status, plus `/forceend`, `/fixscrimaccess`, and `/matchaudit` to manage matches."
+            "Use `/staffoverview`, `/queueanalytics`, `/feedbackreview`, and `/reliability` for oversight, plus `/forceend`, `/fixscrimaccess`, and `/matchaudit` to manage matches."
         ),
     ),
 }

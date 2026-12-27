@@ -19,6 +19,7 @@ class StaffToolTests(unittest.IsolatedAsyncioTestCase):
         self.cog.config = SimpleNamespace(bot_channel_id=10)
         self.cog.channels = ChannelQueueManager()
         self.cog.match_history = MatchHistoryStore(Path(self.tempdir.name) / "matches.json")
+        self.cog.queue_manager = None
         self.guild = MagicMock(spec=discord.Guild, id=1, owner_id=99)
         self.member = MagicMock(spec=discord.Member, id=7)
         self.member.guild_permissions.administrator = True

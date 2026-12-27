@@ -451,6 +451,15 @@ class ScrimCog(commands.Cog):
             return
         await interaction.response.defer()
         if match.state == MatchState.LOBBY_WAIT:
+            if not self._record_reliability_event(
+                interaction.guild.id,
+                match.match_id,
+                interaction.user.id,
+                "declined_match",
+                "Player explicitly declined the lobby.",
+                actor_id=interaction.user.id,
+            ):
+                logger.info("Declined-match event already recorded or unavailable for %s", match.match_id)
             await self._cancel_waiting(interaction.guild, match, "A player declined the lobby.")
 
     async def _lobby_timeout(self, guild, match_id: str) -> None:
@@ -478,10 +487,40 @@ class ScrimCog(commands.Cog):
                 logger.exception("Failed to remind missing players")
         await asyncio.sleep(max(0, deadline - asyncio.get_running_loop().time()))
         if match.state == MatchState.LOBBY_WAIT:
+            missing = self._sync_voice_ready(guild, match)
+            for user_id in missing:
+                if not self._record_reliability_event(
+                    guild.id,
+                    match.match_id,
+                    user_id,
+                    "missed_lobby",
+                    "Player was absent from required voice at the lobby deadline.",
+                ):
+                    logger.info("Missed-lobby event already recorded or unavailable for %s/%s", match.match_id, user_id)
             await self._maybe_start_team_selection(guild, match)
             if match.state == MatchState.LOBBY_WAIT:
                 reason = "Voice confirmation timed out." if not match.all_ready else "Could not post the team vote."
                 await self._cancel_waiting(guild, match, reason)
+
+    def _record_reliability_event(
+        self,
+        guild_id: int,
+        match_id: str,
+        player_id: int,
+        event_type: str,
+        reason: str,
+        *,
+        actor_id: int | None = None,
+    ) -> bool:
+        if self.queue_manager is None:
+            return False
+        try:
+            return self.queue_manager.record_reliability_event(
+                match_id, guild_id, player_id, event_type, reason, actor_id=actor_id
+            )
+        except (sqlite3.Error, ValueError):
+            logger.exception("Could not record %s reliability event for player %s", event_type, player_id)
+            return False
 
     async def _team_select_timeout(self, guild, match_id: str, view, message) -> None:
         await asyncio.sleep(max(0, view.deadline - time.time()))
@@ -1280,14 +1319,28 @@ class ScrimCog(commands.Cog):
             match for match in active
             if match.state in {MatchState.DISPUTED, MatchState.SAVE_FAILED}
         ]
+        feedback_count = "Unavailable"
+        reliability_text = "Unavailable"
+        if self.queue_manager:
+            try:
+                feedback_count = str(self.queue_manager.unreviewed_feedback_count(guild.id))
+                reliability = self.queue_manager.reliability_event_counts(guild.id)
+                reliability_text = (
+                    f"Missed lobbies: **{reliability['missed_lobby']}**\n"
+                    f"Declined matches: **{reliability['declined_match']}**"
+                )
+            except sqlite3.Error:
+                logger.exception("Could not read staff overview details for guild %s", guild.id)
         embed.add_field(
             name="NEEDS ATTENTION",
             value=(
                 f"Unresolved result locks: **{len(pending)}**\n"
-                f"Disputed or save-failed matches: **{len(attention)}**"
+                f"Disputed or save-failed matches: **{len(attention)}**\n"
+                f"Unreviewed feedback: **{feedback_count}**"
             ),
             inline=True,
         )
+        embed.add_field(name="RELIABILITY EVENTS", value=reliability_text, inline=True)
         apply_branding(embed, "STAFF OPERATIONS")
         return embed
 
@@ -1355,6 +1408,134 @@ class ScrimCog(commands.Cog):
         embed.set_footer(text="Times use UTC. Older matches without wait/date fields are excluded from those metrics.")
         apply_branding(embed, "QUEUE ANALYTICS")
         await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @app_commands.command(name="matchfeedback", description="Privately send feedback or an issue report for a match")
+    @app_commands.describe(match_id="Completed match ID", category="Feedback type", details="What happened or could improve")
+    @app_commands.choices(category=[
+        app_commands.Choice(name="General feedback", value="feedback"),
+        app_commands.Choice(name="Report an issue", value="issue"),
+    ])
+    async def match_feedback(
+        self,
+        interaction: discord.Interaction,
+        match_id: str,
+        category: app_commands.Choice[str],
+        details: str,
+    ) -> None:
+        if interaction.guild is None:
+            await interaction.response.send_message("Match feedback is only available in a server.", ephemeral=True)
+            return
+        normalized_id = match_id.strip().lower()
+        result = self.match_history.get_result(normalized_id)
+        if result is None or result.get("guild_id") != interaction.guild.id:
+            await interaction.response.send_message("That completed match was not found in this server.", ephemeral=True)
+            return
+        if not any(int(row.get("user_id", -1)) == interaction.user.id for row in result.get("players", [])):
+            await interaction.response.send_message("Only players in that match can send its feedback.", ephemeral=True)
+            return
+        details = details.strip()
+        if not 10 <= len(details) <= 1000:
+            await interaction.response.send_message("Please write between 10 and 1,000 characters.", ephemeral=True)
+            return
+        if self.queue_manager is None:
+            await interaction.response.send_message("Feedback storage is unavailable. Please try again later.", ephemeral=True)
+            return
+        try:
+            report_id = self.queue_manager.submit_match_feedback(
+                normalized_id, interaction.guild.id, interaction.user.id, category.value, details
+            )
+        except (sqlite3.Error, ValueError):
+            logger.exception("Could not save feedback for match %s", normalized_id)
+            await interaction.response.send_message("Could not save that report. Please try again later.", ephemeral=True)
+            return
+        if report_id is None:
+            await interaction.response.send_message(
+                "You already sent this type of report for that match.", ephemeral=True
+            )
+            return
+        await interaction.response.send_message(
+            f"Your private {category.name.lower()} was sent to staff as report **#{report_id}**.", ephemeral=True
+        )
+
+    @app_commands.command(name="feedbackreview", description="Review private match feedback reports (admin)")
+    @app_commands.default_permissions(administrator=True)
+    @app_commands.describe(report_id="Mark one report as reviewed; leave blank to list open reports")
+    async def feedback_review(self, interaction: discord.Interaction, report_id: int | None = None) -> None:
+        if not is_owner_or_admin(interaction):
+            await interaction.response.send_message("Only server admins can review feedback.", ephemeral=True)
+            return
+        if interaction.guild is None or self.queue_manager is None:
+            await interaction.response.send_message("Feedback review is unavailable here.", ephemeral=True)
+            return
+        try:
+            if report_id is not None:
+                reviewed = self.queue_manager.review_match_feedback(
+                    report_id, interaction.guild.id, interaction.user.id
+                )
+                await interaction.response.send_message(
+                    f"Report #{report_id} marked reviewed and added to the match audit."
+                    if reviewed else "That open report was not found in this server.",
+                    ephemeral=True,
+                )
+                return
+            reports = self.queue_manager.match_feedback_reports(interaction.guild.id, limit=10)
+        except sqlite3.Error:
+            logger.exception("Could not read or update match feedback")
+            await interaction.response.send_message("Could not access feedback storage. Please retry later.", ephemeral=True)
+            return
+        embed = discord.Embed(
+            title="Open Match Feedback",
+            description="Private reports visible to staff only. Use `/feedbackreview report_id` to mark one reviewed.",
+            color=discord.Color.blurple(),
+        )
+        for report in reports:
+            body = report["message"][:760]
+            embed.add_field(
+                name=f"#{report['id']} · {report['category'].title()} · Match {report['match_id']}",
+                value=f"From <@{report['player_id']}> · {report['created_at']}\n{body}",
+                inline=False,
+            )
+        if not reports:
+            embed.description = "No open reports."
+        apply_branding(embed, "STAFF FEEDBACK")
+        await interaction.response.send_message(
+            embed=embed, ephemeral=True, allowed_mentions=discord.AllowedMentions.none()
+        )
+
+    @app_commands.command(name="reliability", description="Review a player's recorded lobby reliability (admin)")
+    @app_commands.default_permissions(administrator=True)
+    async def reliability(self, interaction: discord.Interaction, player: discord.Member) -> None:
+        if not is_owner_or_admin(interaction):
+            await interaction.response.send_message("Only server admins can review reliability events.", ephemeral=True)
+            return
+        if interaction.guild is None or self.queue_manager is None:
+            await interaction.response.send_message("Reliability history is unavailable here.", ephemeral=True)
+            return
+        try:
+            summary = self.queue_manager.reliability_summary(interaction.guild.id, player.id)
+        except sqlite3.Error:
+            logger.exception("Could not read reliability history for %s", player.id)
+            await interaction.response.send_message("Could not read reliability history. Please try again later.", ephemeral=True)
+            return
+        lines = [
+            f"`{event['match_id']}` · **{event['event_type'].replace('_', ' ').title()}** · "
+            f"{event['created_at']} — {event['reason']}"
+            for event in summary["events"]
+        ]
+        embed = discord.Embed(
+            title=f"Match Reliability · {player.display_name}",
+            description=(
+                f"Missed lobby: **{summary['missed_lobby']}** · "
+                f"Declined: **{summary['declined_match']}**\n"
+                "Counts include explicitly declined lobbies and players absent at the recorded voice deadline."
+            ),
+            color=discord.Color.blurple(),
+        )
+        embed.add_field(name="RECENT EVENTS", value="\n".join(lines) or "No recorded events.", inline=False)
+        apply_branding(embed, "STAFF RELIABILITY")
+        await interaction.response.send_message(
+            embed=embed, ephemeral=True, allowed_mentions=discord.AllowedMentions.none()
+        )
 
     async def handle_dispute(self, interaction, match_id):
         match = self.channels.get_match(match_id)
@@ -1454,6 +1635,7 @@ class ScrimCog(commands.Cog):
                 "`/leaderboard` - rank leaderboard; includes seasonal MMR and win-rate sorts\n"
                 "`/season [season]` - seasonal standings and recorded awards\n"
                 "`/compare`, `/matchhistory`, `/matchups`, `/achievements` - player profile tools\n"
+                "`/matchfeedback` - privately send feedback or report an issue after a match\n"
                 "`/help` - quick start and topic-by-topic guide\n"
                 "`/vote @player` - vote on an active promotion trial\n"
                 "`/join` / `/leave` - queue controls\n"
@@ -1473,6 +1655,7 @@ class ScrimCog(commands.Cog):
                     "`/clearqueue`, `/forcestart`, `/forceend`, `/revertmatch`, `/matchaudit`, `/fixscrimaccess`\n"
                     "`/setup validate` - check bot permissions, channel, roles, and intents\n"
                     "`/staffoverview`, `/queueanalytics` - live queue/match status and recorded activity\n"
+                    "`/feedbackreview`, `/reliability @player` - review player reports and observed lobby events\n"
                     "`/setup queuepanel`, `/setup pingbutton`, `/setup rankrole`, `/setup removerankrole`, `/setup list`"
                 ),
                 inline=False,
