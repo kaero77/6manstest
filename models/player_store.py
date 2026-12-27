@@ -39,6 +39,7 @@ class PlayerProfile:
     season_losses: int = 0
     season_mmr_delta: int = 0
     season_peak_mmr: int = 0
+    season_history: dict[str, dict] = field(default_factory=dict)
     trial_rank: Rank | None = None
     trial_votes: set[int] = field(default_factory=set)
 
@@ -78,6 +79,7 @@ class PlayerProfile:
             "season_losses": self.season_losses,
             "season_mmr_delta": self.season_mmr_delta,
             "season_peak_mmr": self.season_peak_mmr,
+            "season_history": self.season_history,
             "trial_rank": self.trial_rank.value if self.trial_rank else None,
             "trial_votes": sorted(self.trial_votes),
         }
@@ -107,6 +109,8 @@ class PlayerProfile:
             season_wins=data.get("season_wins", 0),
             season_losses=data.get("season_losses", 0),
             season_mmr_delta=data.get("season_mmr_delta", 0),
+            season_history={str(key): value for key, value in data.get("season_history", {}).items()
+                            if isinstance(value, dict)},
             trial_rank=Rank(data["trial_rank"]) if data.get("trial_rank") else None,
             trial_votes={int(uid) for uid in data.get("trial_votes", [])},
         )
@@ -217,6 +221,16 @@ class PlayerStore:
     def _ensure_season(profile: PlayerProfile) -> str:
         key = current_season_key()
         if profile.season_key != key:
+            if profile.season_key is not None:
+                profile.season_history[profile.season_key] = {
+                    "games": profile.season_games,
+                    "wins": profile.season_wins,
+                    "losses": profile.season_losses,
+                    "mmr_delta": profile.season_mmr_delta,
+                    "peak_mmr": profile.season_peak_mmr,
+                    "final_mmr": profile.effective_mmr,
+                    "rank": profile.rank.value if profile.rank else None,
+                }
             profile.season_key = key
             profile.season_games = 0
             profile.season_wins = 0
@@ -225,6 +239,31 @@ class PlayerStore:
             profile.season_peak_mmr = 0
         profile.season_peak_mmr = max(profile.season_peak_mmr, profile.effective_mmr)
         return key
+
+    def archive_elapsed_seasons(self) -> bool:
+        """Archive each profile's last active season before reports are generated."""
+        changed = False
+        for profile in self._players.values():
+            old_key = profile.season_key
+            self._ensure_season(profile)
+            changed = changed or old_key != profile.season_key
+        if changed:
+            self._save()
+        return changed
+
+    @staticmethod
+    def season_record(profile: PlayerProfile, season_key: str) -> dict | None:
+        if profile.season_key == season_key:
+            return {
+                "games": profile.season_games,
+                "wins": profile.season_wins,
+                "losses": profile.season_losses,
+                "mmr_delta": profile.season_mmr_delta,
+                "peak_mmr": profile.season_peak_mmr,
+                "final_mmr": profile.effective_mmr,
+                "rank": profile.rank.value if profile.rank else None,
+            }
+        return profile.season_history.get(season_key)
 
     @classmethod
     def _track_peaks(cls, profile: PlayerProfile) -> None:
@@ -418,6 +457,7 @@ class PlayerStore:
             "season_losses": profile.season_losses,
             "season_mmr_delta": profile.season_mmr_delta,
             "season_peak_mmr": profile.season_peak_mmr,
+            "season_history": profile.season_history.copy(),
             "trial_rank": profile.trial_rank.value if profile.trial_rank else None,
             "trial_votes": sorted(profile.trial_votes),
         }
@@ -441,6 +481,10 @@ class PlayerStore:
         profile.season_wins = int(snapshot.get("season_wins", profile.season_wins))
         profile.season_losses = int(snapshot.get("season_losses", profile.season_losses))
         profile.season_mmr_delta = int(snapshot.get("season_mmr_delta", profile.season_mmr_delta))
+        profile.season_history = {
+            str(key): value for key, value in snapshot.get("season_history", profile.season_history).items()
+            if isinstance(value, dict)
+        }
         profile.trial_rank = Rank(snapshot["trial_rank"]) if snapshot.get("trial_rank") else None
         profile.trial_votes = {int(uid) for uid in snapshot.get("trial_votes", [])}
         self._save()

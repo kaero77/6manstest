@@ -149,8 +149,8 @@ class MatchHistoryStore:
         ]
         return matches[:limit]
 
-    def player_pair_insights(self, user_id: int, *, min_games: int = 3) -> dict[str, list[dict]]:
-        """Return teammate/opponent counts using only results with recorded lineups."""
+    def player_pair_stats(self, user_id: int, *, min_games: int = 3) -> dict[str, list[dict]]:
+        """Return eligible pair records using only results with recorded lineups."""
         teammate_stats: dict[int, dict[str, int]] = {}
         opponent_stats: dict[int, dict[str, int]] = {}
         for result in self._results:
@@ -175,8 +175,12 @@ class MatchHistoryStore:
                 if stats["games"] >= min_games
             ]
 
-        teammates = eligible(teammate_stats)
-        opponents = eligible(opponent_stats)
+        return {"teammates": eligible(teammate_stats), "opponents": eligible(opponent_stats)}
+
+    def player_pair_insights(self, user_id: int, *, min_games: int = 3) -> dict[str, list[dict]]:
+        pairs = self.player_pair_stats(user_id, min_games=min_games)
+        teammates = pairs["teammates"]
+        opponents = pairs["opponents"]
 
         def leaders(rows: list[dict], field: str) -> list[dict]:
             if not rows:

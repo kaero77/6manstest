@@ -20,13 +20,13 @@ HELP_CONTENT = {
         "🎮 Match Flow",
         (
             "At six players, join lobby voice and vote for a team setup. If no option gets a majority, teams are randomized. "
-            "Players confirm the series winner at the end; MMR updates once."
+            "After each game, players confirm its winner. First to three wins the best-of-five series; MMR updates once at the end."
         ),
     ),
     "rank": (
         "📈 Ranks & Player Stats",
         (
-            "E–A follow MMR; staff assign S and X. Use `/profile`, `/leaderboard`, `/matchhistory`, `/compare`, or `/achievements` for stats. "
+            "E–A follow MMR; staff assign S and X. Use `/profile`, `/leaderboard`, `/season`, `/matchhistory`, `/matchups`, `/compare`, or `/achievements` for stats. "
             "MMR changes only after a confirmed result. See `/rules` for rank details."
         ),
     ),

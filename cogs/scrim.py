@@ -33,7 +33,13 @@ from models.ranks import (
     prev_rank,
     rank_choices,
 )
-from models.seasons import current_season_key, season_values
+from models.seasons import (
+    current_season_key,
+    is_season_key,
+    season_awards,
+    season_standings,
+    season_values,
+)
 from services.channel_policy import send_to_allowed_channel
 from services.embeds import (
     apply_branding,
@@ -1291,6 +1297,7 @@ class ScrimCog(commands.Cog):
             value=(
                 "`/rank` or `/profile` - rank, current/peak MMR, record and progression\n"
                 "`/leaderboard` - rank leaderboard; includes seasonal MMR and win-rate sorts\n"
+                "`/season [season]` - seasonal standings and recorded awards\n"
                 "`/compare`, `/matchhistory`, `/matchups`, `/achievements` - player profile tools\n"
                 "`/help` - quick start and topic-by-topic guide\n"
                 "`/vote @player` - vote on an active promotion trial\n"
@@ -1396,6 +1403,69 @@ class ScrimCog(commands.Cog):
         apply_branding(embed, "PLAYER COMPARISON")
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
+    @app_commands.command(name="season", description="Show seasonal standings and recorded awards")
+    @app_commands.describe(season="Optional season key such as 2026-Q4; defaults to the current UTC quarter")
+    async def season(self, interaction: discord.Interaction, season: str | None = None) -> None:
+        season_key = season or current_season_key()
+        if not is_season_key(season_key):
+            await interaction.response.send_message(
+                "Use a season key like `2026-Q4`.", ephemeral=True
+            )
+            return
+        try:
+            self.store.archive_elapsed_seasons()
+            rows = season_standings(self.store.all_profiles(), season_key)
+        except OSError:
+            logger.exception("Could not prepare season report for %s", season_key)
+            await interaction.response.send_message(
+                "Season data could not be saved. Please try again or ask staff to check bot storage.",
+                ephemeral=True,
+            )
+            return
+        if not rows:
+            await interaction.response.send_message(
+                f"No recorded season totals for **{season_key}** yet. Standings require five matches.",
+                ephemeral=True,
+            )
+            return
+
+        is_current = season_key == current_season_key()
+        state = "Season to date" if is_current else "Archived season"
+        embed = discord.Embed(
+            title=f"Season {season_key} · {state}",
+            description="Standings require five recorded matches. Awards are calculated from saved season stats.",
+            color=discord.Color.blurple(),
+        )
+        standings_text = "\n".join(
+            f"**{index}.** <@{row['user_id']}> · Rank {row['rank'] or '—'} · "
+            f"**{row['final_mmr']:,} MMR** · {row['wins']}–{row['losses']} · {row['win_rate']:.1f}%"
+            for index, row in enumerate(rows[:10], start=1)
+        )
+        embed.add_field(name="SEASON STANDINGS", value=standings_text, inline=False)
+        awards = season_awards(rows)
+        award_labels = (
+            ("top_mmr", "TOP SEASON MMR"),
+            ("most_wins", "MOST WINS"),
+            ("best_win_rate", "BEST WIN RATE"),
+            ("most_improved", "MOST IMPROVED"),
+        )
+        for key, label in award_labels:
+            leaders = awards[key]
+            if not leaders:
+                value = "No qualifying result."
+            else:
+                value = "\n".join(
+                    f"<@{row['user_id']}> · "
+                    + (f"{row['final_mmr']:,} MMR" if key == "top_mmr" else
+                       f"{row['wins']} wins" if key == "most_wins" else
+                       f"{row['win_rate']:.1f}% in {row['games']} matches" if key == "best_win_rate" else
+                       f"{row['mmr_delta']:+,} MMR")
+                    for row in leaders
+                )
+            embed.add_field(name=label, value=value, inline=True)
+        apply_branding(embed, "SEASONAL COMPETITION")
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
     @app_commands.command(name="matchhistory", description="Show a player's recent match results")
     async def matchhistory(self, interaction: discord.Interaction, player: discord.Member | None = None) -> None:
         target = player or interaction.user
@@ -1481,7 +1551,8 @@ class ScrimCog(commands.Cog):
     @app_commands.command(name="achievements", description="Show a player's unlocked achievements")
     async def achievements(self, interaction: discord.Interaction, player: discord.Member | None = None) -> None:
         target = player or interaction.user
-        earned = unlocked_achievements(self.store.get(target.id))
+        pair_stats = self.match_history.player_pair_stats(target.id, min_games=5)
+        earned = unlocked_achievements(self.store.get(target.id), pair_stats)
         description = "\n".join(f"🏅 **{item.name}** — {item.description}" for item in earned) or "No achievements unlocked yet. Play matches to get started."
         embed = discord.Embed(
             title=f"Achievements  ·  {target.display_name}",

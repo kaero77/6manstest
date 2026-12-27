@@ -9,8 +9,9 @@ class HelpUiTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("/register", help_embed("start").description)
         self.assertIn("wait times", help_embed("queue").description)
         self.assertNotIn("My Queue Status", help_embed("queue").description)
-        self.assertIn("series winner", help_embed("match").description)
+        self.assertIn("best-of-five", help_embed("match").description)
         self.assertIn("/leaderboard", help_embed("rank").description)
+        self.assertIn("/season", help_embed("rank").description)
         self.assertIn("/setup validate", help_embed("staff", is_staff=True).description)
         self.assertNotIn("/setup validate", help_embed("staff", is_staff=False).description)
 
