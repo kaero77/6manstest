@@ -256,7 +256,7 @@ class PlayerStore:
             raise ValueError("That link does not match the pending submission. Check /profile.")
         name = name.strip()
         if staff == uid or not 1 <= len(name) <= 64 or not name.isprintable() or not 0 <= mmr <= 3000:
-            raise ValueError("A different admin must verify a valid name and current 2v2 MMR.")
+            raise ValueError("Another staff member must verify a valid name and current 2v2 MMR.")
         place = (not profile.tracker_url and not profile.rank_checked
                  and profile.rank in (None, Rank.E) and not profile.career_games and not profile.games_played)
         previous = deepcopy(profile.__dict__)

@@ -15,6 +15,8 @@ class GuildConfig:
     scrim_category_id: int | None = None
     match_counters: dict[int, int] = field(default_factory=dict)
     channel_rank_links: dict[int, int] = field(default_factory=dict)
+    staff_role_id: int | None = None
+    staff_overwrites: dict[str, dict[str, bool | None]] = field(default_factory=dict)
     tracker_cooldown_minutes: int = 0
     tracker_link_id: int | None = None
     tracker_staff_id: int | None = None
@@ -73,6 +75,8 @@ class GuildStore:
             scrim_category_id=int(cat) if cat else None,
             match_counters={int(k): int(v) for k, v in data.get("match_counters", {}).items()},
             channel_rank_links={int(k): int(v) for k, v in raw_links.items()},
+            staff_role_id=data.get("staff_role_id"),
+            staff_overwrites=data.get("staff_overwrites", {}),
             tracker_cooldown_minutes=int(data.get("tracker_cooldown_minutes", 0)),
             tracker_link_id=data.get("tracker_link_id"),
             tracker_staff_id=data.get("tracker_staff_id"),
@@ -89,6 +93,8 @@ class GuildStore:
                 "scrim_category_id": cfg.scrim_category_id,
                 "match_counters": {str(k): v for k, v in cfg.match_counters.items()},
                 "channel_rank_links": {str(k): v for k, v in cfg.channel_rank_links.items()},
+                "staff_role_id": cfg.staff_role_id,
+                "staff_overwrites": cfg.staff_overwrites,
                 "tracker_cooldown_minutes": cfg.tracker_cooldown_minutes,
                 "tracker_link_id": cfg.tracker_link_id,
                 "tracker_staff_id": cfg.tracker_staff_id,
@@ -109,6 +115,22 @@ class GuildStore:
 
     def all_rank_roles(self, guild_id: int) -> dict[str, int]:
         return dict(self._config(guild_id).rank_roles)
+
+    def staff_role(self, guild_id: int) -> int | None:
+        return self._config(guild_id).staff_role_id
+
+    def staff_overwrites(self, guild_id: int) -> dict:
+        return dict(self._config(guild_id).staff_overwrites)
+
+    def save_staff_access(self, guild_id: int, role_id: int | None, records: dict) -> None:
+        cfg = self._config(guild_id)
+        previous = cfg.staff_role_id, cfg.staff_overwrites
+        cfg.staff_role_id, cfg.staff_overwrites = role_id, dict(records)
+        try:
+            self._save()
+        except OSError:
+            cfg.staff_role_id, cfg.staff_overwrites = previous
+            raise
 
     def tracker_cooldown(self, guild_id: int) -> int:
         return self._config(guild_id).tracker_cooldown_minutes

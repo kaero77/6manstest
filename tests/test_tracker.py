@@ -167,6 +167,21 @@ class VerificationTests(unittest.IsolatedAsyncioTestCase):
         modal.rating._value = "1620"
         return action, modal, view
 
+    async def test_designated_reviewer_and_role_revocation(self):
+        action, modal, view = await self.open_popup()
+        self.cog.guild_store.staff_role.return_value = 66
+        action.user = Mock(spec=discord.Member, id=7, roles=[Mock(id=66)],
+                           guild_permissions=discord.Permissions.none())
+        await view.review.callback(action)
+        self.assertEqual(action.response.send_modal.await_count, 2)
+        action.user.roles = []
+        await modal.on_submit(action)
+        self.cog._apply_rank_role.assert_not_awaited()
+        action.user.roles = [Mock(id=66)]
+        await modal.on_submit(action)
+        self.assertEqual(self.cog.store.get(1).tracker_verified_by, 7)
+        self.assertEqual(self.cog.store.get(1).tracker_2v2_mmr, 1620)
+
     async def test_popup_approval_and_double_click(self):
         action, modal, view = await self.open_popup()
         await modal.on_submit(action)

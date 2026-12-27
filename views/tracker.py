@@ -80,11 +80,15 @@ class TrackerReview(discord.ui.View):
         match = re.fullmatch(r"Review ([0-9]{1,20}) / ([a-f0-9]{16})", footer or "")
         if match and message.author.id == self.cog.bot.user.id:
             uid, token = int(match[1]), match[2]
+            if interaction.user.id == uid:
+                await interaction.response.send_message(
+                    "You cannot approve your own Tracker. Ask another staff member to review it.", ephemeral=True)
+                return
             player = self.cog.review_player(interaction, uid, token)
             if player is not None:
                 link = self.cog.store.get(uid).pending_tracker_url
                 await interaction.response.send_modal(TrackerApproval(self.cog, uid, token, link, message))
                 return
         await interaction.response.send_message(
-            "This review is outdated or unavailable. A different admin must review the latest submission.",
+            "Review unavailable. Check your staff role and open the latest submission in the review channel.",
             ephemeral=True)
