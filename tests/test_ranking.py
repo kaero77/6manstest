@@ -19,12 +19,23 @@ from models.ranks import (
 
 class RankCalculationTests(unittest.TestCase):
     def test_rank_boundaries(self):
-        self.assertEqual(mmr_to_rank(1199), Rank.E)
-        self.assertEqual(mmr_to_rank(1200), Rank.D)
-        self.assertEqual(mmr_to_rank(1399), Rank.D)
-        self.assertEqual(mmr_to_rank(1400), Rank.C)
-        self.assertEqual(mmr_to_rank(1600), Rank.B)
-        self.assertEqual(mmr_to_rank(1800), Rank.A)
+        boundaries = (
+            (1099, Rank.E),
+            (1100, Rank.D),
+            (1299, Rank.D),
+            (1300, Rank.C),
+            (1549, Rank.C),
+            (1550, Rank.B),
+            (1749, Rank.B),
+            (1750, Rank.A),
+            (1849, Rank.A),
+            (1850, Rank.X),
+            (1999, Rank.X),
+            (2000, Rank.S),
+        )
+        for mmr, expected in boundaries:
+            with self.subTest(mmr=mmr):
+                self.assertEqual(mmr_to_rank(mmr), expected)
 
     def test_mmr_change_caps_and_team_strength(self):
         self.assertEqual(calculate_mmr_delta(True, 1000, 1200), 13)
@@ -58,7 +69,7 @@ class RankCalculationTests(unittest.TestCase):
 
     def test_existing_promotion_thresholds(self):
         self.assertEqual(auto_promo_threshold(Rank.E), 1150)
-        self.assertEqual(auto_demote_threshold(Rank.D), 1050)
+        self.assertEqual(auto_demote_threshold(Rank.D), 950)
 
 
 class PlayerProgressionTests(unittest.TestCase):
@@ -73,16 +84,16 @@ class PlayerProgressionTests(unittest.TestCase):
     def test_lower_tier_queue_updates_only_that_tiers_mmr_and_ladder(self):
         self.store.rank_check(900, 1760, Rank.A)
         start_a = self.store.get(900).mmr_for_rank(Rank.A)
-        self.assertEqual(self.store.get(900).mmr_for_rank(Rank.B), 1600)
+        self.assertEqual(self.store.get(900).mmr_for_rank(Rank.B), 1550)
         self.store.record_game(900, True, mmr_delta=10, queue_rank=Rank.B)
         profile = self.store.get(900)
         self.assertEqual(profile.mmr_for_rank(Rank.A), start_a)
-        self.assertEqual(profile.mmr_for_rank(Rank.B), 1610)
-        self.assertEqual(self.store.players_with_rank(Rank.B)[0].effective_mmr, 1610)
+        self.assertEqual(profile.mmr_for_rank(Rank.B), 1560)
+        self.assertEqual(self.store.players_with_rank(Rank.B)[0].effective_mmr, 1560)
         snapshot = self.store.snapshot(900)
         self.store.record_game(900, False, mmr_delta=20, queue_rank=Rank.B)
         self.store.restore_snapshot(900, snapshot)
-        self.assertEqual(self.store.get(900).mmr_for_rank(Rank.B), 1610)
+        self.assertEqual(self.store.get(900).mmr_for_rank(Rank.B), 1560)
         self.assertEqual(self.store.get(900).mmr_for_rank(Rank.A), start_a)
 
     def test_record_game_tracks_peak_career_and_season(self):
@@ -154,17 +165,17 @@ class PlayerProgressionTests(unittest.TestCase):
     def test_auto_promotion_and_demotion_keep_mmr_rules(self):
         self.store.rank_check(10, 1150, Rank.E)
         self.assertEqual(self.store.try_auto_promote(10), Rank.D)
-        self.assertEqual(self.store.get(10).effective_mmr, 1200)
-        self.store.set_mmr(10, 1050)
+        self.assertEqual(self.store.get(10).effective_mmr, 1100)
+        self.store.set_mmr(10, 950)
         self.assertEqual(self.store.try_auto_demote(10), Rank.E)
         self.assertEqual(self.store.get(10).effective_mmr, 1150)
 
     def test_rlcs_classification_does_not_change_mmr_ladder(self):
         self.store.set_rank(12, Rank.D)
-        self.assertEqual(self.store.get(12).effective_mmr, 1200)
+        self.assertEqual(self.store.get(12).effective_mmr, 1100)
         self.store.set_rank(12, Rank.S)
         self.assertEqual(self.store.get(12).rank, Rank.S)
-        self.assertEqual(self.store.get(12).effective_mmr, 1200)
+        self.assertEqual(self.store.get(12).effective_mmr, 1100)
         self.store.set_mmr(12, 1550)
         self.assertEqual(self.store.get(12).rank, Rank.S)
         self.assertEqual(self.store.get(12).effective_mmr, 1550)
@@ -243,10 +254,10 @@ class PlayerProgressionTests(unittest.TestCase):
     def test_promotion_floor_adjustment_counts_in_season_mmr(self):
         self.store.rank_check(24, 1150, Rank.E)
         self.assertEqual(self.store.try_auto_promote(24), Rank.D)
-        self.assertEqual(self.store.get(24).season_mmr_delta, 50)
+        self.assertEqual(self.store.get(24).season_mmr_delta, -50)
 
     def test_staff_promotion_floor_adjustment_counts_in_season_mmr(self):
-        self.store.rank_check(25, 1350, Rank.D)
+        self.store.rank_check(25, 1250, Rank.D)
         self.store.promote(25, Rank.C)
         self.assertEqual(self.store.get(25).season_mmr_delta, 50)
 

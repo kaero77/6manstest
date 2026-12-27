@@ -2637,22 +2637,29 @@ class ScrimCog(commands.Cog):
         await self._apply_rank_role(player, rank_enum)
         await interaction.response.send_message(f"Set <@{player.id}> to Rank {rank_enum.value}.")
 
-    @app_commands.command(name="assignrlcs", description="Assign an S or X competitive classification (admin)")
+    @app_commands.command(name="assignrlcs", description="Assign a verified RLCS placement rank (admin)")
     @app_commands.choices(rank=[
         app_commands.Choice(name="S — consistent Top 8 or one Top 4", value="S"),
         app_commands.Choice(name="X — consistent Top 12 or one Top 8", value="X"),
+        app_commands.Choice(name="A — consistent Top 17 or one Top 12", value="A"),
+        app_commands.Choice(name="B — consistent Top 32 or one Top 17", value="B"),
     ])
     @app_commands.default_permissions(manage_guild=True)
     async def assign_rlcs(self, interaction: discord.Interaction, player: discord.Member, rank: app_commands.Choice[str]) -> None:
         if not is_owner_or_admin(interaction):
-            await interaction.response.send_message("Only admins can assign S/X classifications.", ephemeral=True)
+            await interaction.response.send_message("Only admins can assign RLCS placement ranks.", ephemeral=True)
             return
         rank_enum = Rank(rank.value)
         profile = self.store.set_rank(player.id, rank_enum)
         await self._apply_rank_role(player, rank_enum)
         if interaction.guild:
             await self.update_player_discord_roles(interaction.guild, player.id)
-        rule = "consistent Top 8 or one Top 4" if rank_enum == Rank.S else "consistent Top 12 or one Top 8"
+        rule = {
+            Rank.S: "consistent Top 8 or one Top 4",
+            Rank.X: "consistent Top 12 or one Top 8",
+            Rank.A: "consistent Top 17 or one Top 12",
+            Rank.B: "consistent Top 32 or one Top 17",
+        }[rank_enum]
         await interaction.response.send_message(
             f"Assigned {player.mention} the **Rank {rank_enum.value}** classification ({rule}); current MMR is {profile.effective_mmr}."
         )

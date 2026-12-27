@@ -292,7 +292,7 @@ class Results(unittest.IsolatedAsyncioTestCase):
         await self.cog._finalize_match_winner(self.i.guild, self.m, TeamSide.BLUE)
         promoted = PlayerStore(self.cog.store.path).get(4)
         self.assertEqual(promoted.rank, Rank.D)
-        self.assertEqual(promoted.season_mmr_delta, 51)
+        self.assertEqual(promoted.season_mmr_delta, -49)
         self.assertEqual(promoted.best_win_streak, 1)
         await self.cog.revertmatch.callback(self.cog, self.i, "game")
         self.assertEqual(PlayerStore(self.cog.store.path).snapshot(4), before)

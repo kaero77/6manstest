@@ -13,12 +13,12 @@ class Rank(str, Enum):
 
 RANK_MMR: dict[Rank, int] = {
     Rank.E: 1000,
-    Rank.D: 1200,
-    Rank.C: 1400,
-    Rank.B: 1600,
-    Rank.A: 1800,
-    Rank.S: 1950,
-    Rank.X: 2100,
+    Rank.D: 1100,
+    Rank.C: 1300,
+    Rank.B: 1550,
+    Rank.A: 1750,
+    Rank.X: 1850,
+    Rank.S: 2000,
 }
 
 PROMOTION_ORDER: list[Rank] = [Rank.E, Rank.D, Rank.C, Rank.B, Rank.A]
@@ -29,19 +29,23 @@ PROMOTION_TRIAL_VOTES_REQUIRED = 3
 
 RANK_RULES_TEXT = """**6 MANS RANKS**
 
-**1800+** - @Rank A
-**1600-1799** - @Rank B
-**1400-1599** - @Rank C
-**1200-1399** - @Rank D
-**Below 1200** - @Rank E
+**2000+** - @Rank S
+**1850-1999** - @Rank X
+**1750-1849** - @Rank A
+**1550-1749** - @Rank B
+**1300-1549** - @Rank C
+**1100-1299** - @Rank D
+**Below 1100** - @Rank E
 
 **RLCS CLASSIFICATIONS**
 
 * **S** — Consistent Top 8 or one Top 4 (assigned by staff)
 * **X** — Consistent Top 12 or one Top 8 (assigned by staff)
+* **A** — Consistent Top 17 or one Top 12 (assigned by staff)
+* **B** — Consistent Top 32 or one Top 17 (assigned by staff)
+* Consistent means meeting the placement in **3 of 6 events in the season**. Subs, managers, and coaches do not count.
 
-Rank checks are only allowed **once**.
-Playing 6-mans changes your MMR and advances or demotes your A–E rank. Promotion trials use peer votes; S/X are assigned by staff.
+Rank checks use the MMR ranges above. Staff can assign an RLCS placement classification after verifying the player's event results.
 
 **AUTO PROMOTION & DEMOTION**
 
@@ -64,13 +68,17 @@ Playing 6-mans changes your MMR and advances or demotes your A–E rank. Promoti
 
 
 def mmr_to_rank(mmr: int) -> Rank:
-    if mmr >= 1800:
+    if mmr >= RANK_MMR[Rank.S]:
+        return Rank.S
+    if mmr >= RANK_MMR[Rank.X]:
+        return Rank.X
+    if mmr >= RANK_MMR[Rank.A]:
         return Rank.A
-    if mmr >= 1600:
+    if mmr >= RANK_MMR[Rank.B]:
         return Rank.B
-    if mmr >= 1400:
+    if mmr >= RANK_MMR[Rank.C]:
         return Rank.C
-    if mmr >= 1200:
+    if mmr >= RANK_MMR[Rank.D]:
         return Rank.D
     return Rank.E
 

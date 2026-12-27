@@ -6,13 +6,15 @@ Discord bot for organizing 6-man (3v3) scrims with a custom rank system (A–E, 
 
 | Rank | MMR Range |
 |------|-----------|
-| **A** | 1800+ |
-| **B** | 1600–1799 |
-| **C** | 1400–1599 |
-| **D** | 1200–1399 |
-| **E** | Below 1200 |
-| **S** | RLCS — Consistent Top 8 or 1 Top 4 |
-| **X** | RLCS — Consistent Top 12 or 1 Top 8 |
+| **S** | 2000+ MMR; RLCS: consistent Top 8 or one Top 4 |
+| **X** | 1850–1999 MMR; RLCS: consistent Top 12 or one Top 8 |
+| **A** | 1750–1849 MMR; RLCS: consistent Top 17 or one Top 12 |
+| **B** | 1550–1749 MMR; RLCS: consistent Top 32 or one Top 17 |
+| **C** | 1300–1549 MMR |
+| **D** | 1100–1299 MMR |
+| **E** | Below 1100 MMR |
+
+For RLCS placements, “consistent” means meeting the placement in 3 of 6 events in the season. Subs, managers, and coaches do not count. These are the current placement rules and may be revised by staff in a future season.
 
 Use `/rules` in Discord to post the full rules embed.
 
@@ -70,7 +72,7 @@ Player-facing embeds use a shared SSA 6 Mans visual header, section labels, pale
 | `/matchaudit` | View recorded staff actions for a match |
 | `/fixscrimaccess` | Fix players who can't see scrim channels |
 | `/setrank @player` | Set rank manually |
-| `/assignrlcs @player <S/X>` | Assign S or X competitive classification |
+| `/assignrlcs @player <S/X/A/B>` | Assign a verified RLCS placement rank |
 | `/resetrankcheck @player` | Allow re-rank-check |
 | `/granttrial @player` | Grant trial for next rank |
 | `/staffoverview` | Private live queue, active match, recent result, and unresolved-result dashboard (admin) |
