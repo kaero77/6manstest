@@ -10,7 +10,6 @@ from models.player_store import PlayerStore
 from models.ranks import Rank
 from services.tracker import tracker_key, tracker_url
 
-
 BASE = "https://rocketleague.tracker.network/rocket-league/profile/"
 
 
