@@ -1,8 +1,9 @@
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from leaderboard import (
     STAT_LABELS,
+    LeaderboardView,
     _leaderboard_embed,
     _leaderboard_file,
     _metric_value,
@@ -74,6 +75,33 @@ class LeaderboardUiTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("<@42>", embed.description)
         self.assertIn("menus to change sort or page", embed.footer.text)
         self.assertEqual(embed.image.url, "attachment://leaderboard.png")
+
+    async def test_refresh_reloads_profiles_and_empty_state_explains_next_step(self):
+        cog = Mock()
+        cog.bot.config.bot_channel_id = 10
+        cog.store.players_with_rank.return_value = []
+        view = LeaderboardView(cog, 1, [self.profile], "D")
+        interaction = Mock()
+        interaction.response.edit_message = AsyncMock()
+
+        await view.refresh.callback(interaction)
+
+        cog.store.players_with_rank.assert_called_once_with(Rank.D)
+        kwargs = interaction.response.edit_message.await_args.kwargs
+        self.assertIn("No ranked players", kwargs["embed"].description)
+        self.assertIsNone(kwargs["view"])
+
+    async def test_expired_leaderboard_view_removes_controls_with_guidance(self):
+        cog = Mock()
+        cog.bot.config.bot_channel_id = 10
+        view = LeaderboardView(cog, 1, [self.profile], "D")
+        view.message = Mock(embeds=[])
+        view.message.edit = AsyncMock()
+
+        await view.on_timeout()
+
+        self.assertIn("run `/leaderboard`", view.message.edit.await_args.kwargs["content"].lower())
+        self.assertIsNone(view.message.edit.await_args.kwargs["view"])
 
 
 if __name__ == "__main__":

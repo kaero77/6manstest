@@ -8,36 +8,36 @@ from services.embeds import COLOR_BLURPLE, apply_branding
 HELP_CONTENT = {
     "start": (
         "🚀 Quick Start",
-        ("1. Run `/register` if staff has not assigned your rank yet.\n"
-        "2. Press **Join Queue** in the 6-mans channel.\n"
-        "3. When six players join, open the private match room and join lobby voice.\n"
-        "4. Vote for a team method, play the series, then vote for each game winner."),
+        "Use `/register` if needed, join the queue, then follow the prompts in your match room.",
     ),
     "queue": (
         "👥 Queue",
-        ("Use the queue panel buttons to **Join Queue** or **Leave Queue**. "
-        "Use **My Queue Status** for your position and wait time.\n"
-        "If the queue says you are already queued or playing, leave the other queue or finish that match first."),
+        (
+            "Join when you’re ready. The panel shows the roster and wait times. Queue entries expire after an hour; "
+            "you can only be in one queue or match at a time."
+        ),
     ),
     "match": (
         "🎮 Match Flow",
-        ("The bot opens a private match room when the queue fills. Join the lobby voice channel so the ready check can see you.\n"
-        "Vote for balanced teams, captains, random teams, or choose sides. If no team method gets a majority before the timer ends, teams are randomized.\n"
-        "After each game, players vote for Orange or Blue. The series ends when a team reaches three wins; MMR is applied once after the series."),
+        (
+            "At six players, join lobby voice and vote for a team setup. If no option gets a majority, teams are randomized. "
+            "After each game, players confirm its winner. First to three wins the best-of-five series; MMR updates once at the end."
+        ),
     ),
     "rank": (
         "📈 Ranks & Player Stats",
-        ("Ranks E through A follow MMR. S and X are staff-assigned competitive classifications. A match result changes MMR only after a valid series result is confirmed.\n"
-        "Use `/rank` or `/profile` for your stats, `/leaderboard` for standings, `/matchhistory` for recent results, "
-        "`/compare` to compare players, and `/achievements` for milestones.\n"
-        "Use `/rules` for the rank thresholds and promotion requirements."),
+        (
+            "E–A follow MMR; staff assign S and X. Use `/profile`, `/leaderboard`, `/season`, `/matchhistory`, `/matchups`, `/compare`, or `/achievements` for stats. "
+            "After a match, `/matchfeedback` privately sends feedback or an issue report to staff. "
+            "MMR changes only after a confirmed result. See `/rules` for rank details."
+        ),
     ),
     "staff": (
         "🛠️ Staff Setup & Match Help",
-        ("In the allowed bot channel, start with `/setup queuepanel`, link rank roles if used, then run `/setup validate`.\n"
-        "`/setup validate` is read-only and reports missing channel permissions, server permissions, intents, and role hierarchy.\n"
-        "Use `/forceend` to cancel or resolve an active match, `/fixscrimaccess` to repair access, and `/matchaudit` to review staff actions. "
-        "Staff actions are permission-checked and recorded where the existing audit flow applies."),
+        (
+            "Set up a panel with `/setup queuepanel`, then run `/setup validate` for permissions and role checks. "
+            "Use `/staffoverview`, `/queueanalytics`, `/feedbackreview`, and `/reliability` for oversight, plus `/forceend`, `/fixscrimaccess`, and `/matchaudit` to manage matches."
+        ),
     ),
 }
 
@@ -76,3 +76,14 @@ class HelpView(ChannelRestrictedViewMixin, discord.ui.View):
         self.allowed_channel_id = channel_id
         super().__init__(timeout=300)
         self.add_item(HelpTopicSelect(is_staff=is_staff))
+
+    async def on_timeout(self) -> None:
+        interaction = getattr(self, "command_interaction", None)
+        if interaction is None:
+            return
+        try:
+            await interaction.edit_original_response(
+                content="This help menu expired. Run `/help` to open it again.", embed=None, view=None
+            )
+        except discord.HTTPException:
+            pass

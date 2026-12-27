@@ -40,7 +40,7 @@ class Panels(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.old.edit.await_count, 2)
         view = self.old.edit.await_args.kwargs["view"]
         self.assertTrue(view.is_persistent())
-        self.assertEqual(len(view.children), 4)
+        self.assertEqual(len(view.children), 3)
         self.assertIn("scrim:ping:10", [b.custom_id for b in view.children])
 
     async def test_result_and_chat_burst_moves_panel_once_without_loop(self):

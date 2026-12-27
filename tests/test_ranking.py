@@ -2,6 +2,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from models.achievements import unlocked_achievements
 from models.match_history import MatchHistoryStore, MatchResult
@@ -93,6 +94,38 @@ class PlayerProgressionTests(unittest.TestCase):
         self.assertEqual(profile.season_peak_mmr, 1247)
         self.assertEqual(profile.peak_mmr, 1260)
 
+    def test_calendar_quarter_change_does_not_reset_active_season(self):
+        self.store.rank_check(51, 1500, Rank.C)
+        original_key = self.store.active_season_key
+        self.store.record_game(51, True, mmr_delta=10)
+        with patch("models.player_store.current_season_key", return_value="2027-Q1"):
+            self.store.record_game(51, False, mmr_delta=10)
+        profile = PlayerStore(self.path).get(51)
+        self.assertEqual(profile.season_key, self.store.active_season_key)
+        self.assertEqual((profile.season_games, profile.season_wins, profile.season_losses), (2, 1, 1))
+        self.assertNotIn(original_key, profile.season_history)
+
+    def test_manual_season_reset_archives_and_survives_reload(self):
+        self.store.rank_check(52, 1500, Rank.C)
+        original_key = self.store.active_season_key
+        self.store.record_game(52, True, mmr_delta=10)
+        self.assertEqual(self.store.start_new_season("Season-2"), 1)
+        profile = PlayerStore(self.path).get(52)
+        self.assertEqual(profile.season_key, "Season-2")
+        self.assertEqual((profile.season_games, profile.season_wins, profile.season_losses), (0, 0, 0))
+        self.assertEqual(profile.season_history[original_key]["wins"], 1)
+        self.assertEqual(PlayerStore(self.path).active_season_key, "Season-2")
+        self.store.record_game(52, False, mmr_delta=10)
+        profile = PlayerStore(self.path).get(52)
+        self.assertEqual((profile.season_games, profile.season_losses), (1, 1))
+        self.assertEqual((profile.career_games, profile.career_wins, profile.career_losses), (2, 1, 1))
+
+    def test_manual_season_reset_rejects_reused_or_invalid_key(self):
+        with self.assertRaises(ValueError):
+            self.store.start_new_season(self.store.active_season_key)
+        with self.assertRaises(ValueError):
+            self.store.start_new_season("not a valid season")
+
     def test_peak_persists_and_legacy_profiles_migrate(self):
         self.path.write_text(json.dumps({"5": {"rank": "C", "scrim_mmr": 1450, "games_played": 9, "wins": 5, "losses": 4}}), encoding="utf-8")
         migrated = PlayerStore(self.path).get(5)
@@ -169,6 +202,17 @@ class PlayerProgressionTests(unittest.TestCase):
         profile = PlayerProfile(user_id=22, rank=Rank.A, career_games=100, career_wins=50, current_streak=5, best_win_streak=5, peak_mmr=1800)
         names = {achievement.name for achievement in unlocked_achievements(profile)}
         self.assertEqual(names, {"First Win", "Double Digits", "Veteran Winner", "Centurion", "On a Roll", "Grand Champion"})
+
+    def test_pair_achievements_need_recorded_eligible_pair_stats(self):
+        profile = PlayerProfile(user_id=23)
+        pair_stats = {
+            "teammates": [{"games": 5, "wins": 4, "win_rate": 80.0}],
+            "opponents": [{"games": 4, "wins": 4, "win_rate": 100.0}],
+        }
+        names = {row.name for row in unlocked_achievements(profile, pair_stats)}
+        self.assertIn("Duo Chemistry", names)
+        self.assertNotIn("Rivalry Winner", names)
+        self.assertNotIn("Duo Chemistry", {row.name for row in unlocked_achievements(profile)})
 
     def test_best_streak_and_achievement_survive_loss_and_restart(self):
         self.store.set_rank(23, Rank.D)

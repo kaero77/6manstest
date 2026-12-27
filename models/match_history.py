@@ -2,6 +2,7 @@
 
 import json
 from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 
 from models.json_storage import write_json_atomic
@@ -21,6 +22,10 @@ class MatchResult:
     players: list[dict] = field(default_factory=list)
     game_winners: list[str] = field(default_factory=list)
     forced: bool = False
+    played_at: str | None = None
+    orange_team: list[int] = field(default_factory=list)
+    blue_team: list[int] = field(default_factory=list)
+    queue_wait_seconds: dict[int, int] = field(default_factory=dict)
     # players: [{"user_id": int, "pre_mmr": int, "delta": int, "won": bool}]
 
 
@@ -144,6 +149,93 @@ class MatchHistoryStore:
             if any(int(player.get("user_id", -1)) == user_id for player in result.get("players", []))
         ]
         return matches[:limit]
+
+    def player_pair_stats(self, user_id: int, *, min_games: int = 3) -> dict[str, list[dict]]:
+        """Return eligible pair records using only results with recorded lineups."""
+        teammate_stats: dict[int, dict[str, int]] = {}
+        opponent_stats: dict[int, dict[str, int]] = {}
+        for result in self._results:
+            orange = {int(uid) for uid in result.get("orange_team", [])}
+            blue = {int(uid) for uid in result.get("blue_team", [])}
+            if not orange or not blue or orange & blue or user_id not in orange | blue:
+                continue
+            target_side = "orange" if user_id in orange else "blue"
+            won = str(result.get("winner_side", "")).lower() == target_side
+            teammates = (orange if target_side == "orange" else blue) - {user_id}
+            opponents = blue if target_side == "orange" else orange
+            for peers, stats_by_user in ((teammates, teammate_stats), (opponents, opponent_stats)):
+                for peer_id in peers:
+                    stats = stats_by_user.setdefault(peer_id, {"games": 0, "wins": 0, "losses": 0})
+                    stats["games"] += 1
+                    stats["wins" if won else "losses"] += 1
+
+        def eligible(stats_by_user: dict[int, dict[str, int]]) -> list[dict]:
+            return [
+                {"user_id": peer_id, **stats, "win_rate": stats["wins"] / stats["games"] * 100}
+                for peer_id, stats in stats_by_user.items()
+                if stats["games"] >= min_games
+            ]
+
+        return {"teammates": eligible(teammate_stats), "opponents": eligible(opponent_stats)}
+
+    def player_pair_insights(self, user_id: int, *, min_games: int = 3) -> dict[str, list[dict]]:
+        pairs = self.player_pair_stats(user_id, min_games=min_games)
+        teammates = pairs["teammates"]
+        opponents = pairs["opponents"]
+
+        def leaders(rows: list[dict], field: str) -> list[dict]:
+            if not rows:
+                return []
+            highest = max(row[field] for row in rows)
+            if highest == 0:
+                return []
+            return sorted((row for row in rows if row[field] == highest), key=lambda row: row["user_id"])
+
+        return {
+            "wins_with": leaders(teammates, "wins"),
+            "losses_with": leaders(teammates, "losses"),
+            "wins_against": leaders(opponents, "wins"),
+            "losses_against": leaders(opponents, "losses"),
+        }
+
+    def queue_analytics(self, guild_id: int | None = None) -> dict:
+        """Summarize wait and activity metrics from the retained recorded results."""
+        waits: list[int] = []
+        hourly: dict[int, int] = {}
+        dated_matches = 0
+        results = [row for row in self._results if guild_id is None or row.get("guild_id") == guild_id]
+        for result in results:
+            for raw_wait in result.get("queue_wait_seconds", {}).values():
+                try:
+                    wait = int(raw_wait)
+                except (TypeError, ValueError):
+                    continue
+                if wait >= 0:
+                    waits.append(wait)
+            raw_played_at = result.get("played_at")
+            if not raw_played_at:
+                continue
+            try:
+                played_at = datetime.fromisoformat(str(raw_played_at))
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if played_at.tzinfo is None:
+                played_at = played_at.replace(tzinfo=UTC)
+            hour = played_at.astimezone(UTC).hour
+            hourly[hour] = hourly.get(hour, 0) + 1
+            dated_matches += 1
+        busiest = []
+        if hourly:
+            max_matches = max(hourly.values())
+            busiest = sorted(hour for hour, count in hourly.items() if count == max_matches)
+        return {
+            "retained_matches": len(results),
+            "dated_matches": dated_matches,
+            "wait_samples": len(waits),
+            "average_wait_seconds": sum(waits) / len(waits) if waits else None,
+            "hourly_matches": hourly,
+            "busiest_hours_utc": busiest,
+        }
 
     def has_later_player_results(self, match_id: str) -> bool:
         index = next((i for i, result in enumerate(self._results) if result.get("match_id") == match_id), None)

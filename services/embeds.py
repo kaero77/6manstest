@@ -9,7 +9,6 @@ from models.seasons import season_values
 from services.scrim_channels import format_team_list
 
 FOOTER_TEXT = "Made by Kayvee • Pyn • Caleb | SSA 6 Mans"
-BRAND_AUTHOR = "SSA 6 MANS  •  COMPETITIVE"
 COLOR_BLURPLE = 0x5865F2
 COLOR_CHARCOAL = 0x2B2D31
 COLOR_CRIMSON = 0xED4245
@@ -45,8 +44,7 @@ def apply_branding(
     *,
     footer_text: str | None = None,
 ) -> discord.Embed:
-    """Apply a consistent title line and footer to a bot embed."""
-    embed.set_author(name=f"SSA 6 MANS  •  {section.upper()}")
+    """Apply the shared credit footer without adding another heading line."""
     embed.set_footer(text=footer_text or FOOTER_TEXT)
     return embed
 
@@ -200,22 +198,42 @@ def winner_vote_embed(match, votes_required: int) -> discord.Embed:
     orange_voters_text = " ".join(f"<@{uid}>" for uid in orange_voters) or "None"
     blue_voters_text = " ".join(f"<@{uid}>" for uid in blue_voters) or "None"
 
+    complete = match.state.value == "finalizing"
+    title = (
+        f"Series Complete · {match.orange_score} – {match.blue_score}"
+        if complete
+        else f"Game {match.current_game_number} · Confirm Winner · {len(match.winner_votes)}/{len(match.players)} voted"
+    )
+    description = (
+        f"Match `{match.match_id}` · {match.orange_score} – {match.blue_score}"
+        if complete
+        else (
+            f"Match `{match.match_id}`  ·  Series **{match.orange_score} – {match.blue_score}**\n"
+            f"Vote for this game. **{votes_required} matching votes** confirm it; first to 3 wins the series.\n"
+            f"🟧 **Orange**  {_vote_meter(match.orange_vote_count(), votes_required)}\n"
+            f"🟦 **Blue**  {_vote_meter(match.blue_vote_count(), votes_required)}"
+        )
+    )
     embed = discord.Embed(
-        title=f"Confirm the Match Result  ·  {len(match.winner_votes)}/{len(match.players)} voted",
-        description=(
-            f"🟧 **Orange**  {_vote_meter(len(orange_voters), votes_required)}\n"
-            f"🟦 **Blue**  {_vote_meter(len(blue_voters), votes_required)}\n\n"
-            f"Match `{match.match_id}`\n"
-            f"Choose the overall winner. **{votes_required} matching votes** confirm the result and apply MMR."
-        ),
+        title=title,
+        description=description,
         color=COLOR_BLURPLE,
     )
-    embed.add_field(name="ORANGE VOTERS", value=orange_voters_text, inline=True)
-    embed.add_field(name="BLUE VOTERS", value=blue_voters_text, inline=True)
-    embed.add_field(name="SERIES TEAMS", value=(
-        f"**Orange**  {format_team_list(match.team_orange, 'Orange') or '—'}\n"
-        f"**Blue**  {format_team_list(match.team_blue, 'Blue') or '—'}"
-    ), inline=False)
+    if not complete:
+        embed.add_field(
+            name=f"ORANGE  ·  {match.orange_vote_count()} votes",
+            value=f"{_vote_meter(match.orange_vote_count(), votes_required)}\n{orange_voters_text}",
+            inline=True,
+        )
+        embed.add_field(
+            name=f"BLUE  ·  {match.blue_vote_count()} votes",
+            value=f"{_vote_meter(match.blue_vote_count(), votes_required)}\n{blue_voters_text}",
+            inline=True,
+        )
+        embed.add_field(name="SERIES TEAMS", value=(
+            f"**Orange**  {format_team_list(match.team_orange, 'Orange') or '—'}\n"
+            f"**Blue**  {format_team_list(match.team_blue, 'Blue') or '—'}"
+        ), inline=False)
     _apply_footer(embed, "RESULT CONFIRMATION")
     return embed
 
@@ -283,7 +301,10 @@ def build_match_results_embeds(
 
     embed = discord.Embed(
         title=f"🏁 Series Complete · Scrim #{match.match_number}",
-        description=f"{winner_emoji} **{winner.value.title()} wins the series**",
+        description=(
+            f"{winner_emoji} **{winner.value.title()} wins the series**"
+            + (f"  ·  **{match.orange_score}–{match.blue_score}**" if match.orange_score + match.blue_score else "")
+        ),
         color=COLOR_ORANGE if winner == TeamSide.ORANGE else COLOR_BLURPLE,
     )
     embed.add_field(name=f"🏆 Winners · {winner.value.title()}", value=rows(winners, "Winners"), inline=False)

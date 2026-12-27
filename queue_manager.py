@@ -68,6 +68,22 @@ class QueueManager:
             " channel_id INTEGER PRIMARY KEY, players TEXT NOT NULL"
             ")"
         )
+        self._conn.execute(
+            "CREATE TABLE IF NOT EXISTS match_feedback ("
+            " id INTEGER PRIMARY KEY AUTOINCREMENT, match_id TEXT NOT NULL,"
+            " guild_id INTEGER NOT NULL, player_id INTEGER NOT NULL, category TEXT NOT NULL,"
+            " message TEXT NOT NULL, created_at TEXT NOT NULL, reviewed_by INTEGER, reviewed_at TEXT,"
+            " UNIQUE(match_id, player_id, category)"
+            ")"
+        )
+        self._conn.execute(
+            "CREATE TABLE IF NOT EXISTS player_reliability_events ("
+            " id INTEGER PRIMARY KEY AUTOINCREMENT, match_id TEXT NOT NULL, guild_id INTEGER NOT NULL,"
+            " player_id INTEGER NOT NULL, event_type TEXT NOT NULL, actor_id INTEGER,"
+            " reason TEXT NOT NULL, created_at TEXT NOT NULL,"
+            " UNIQUE(match_id, player_id, event_type)"
+            ")"
+        )
         self._conn.commit()
 
     def close(self) -> None:
@@ -97,7 +113,17 @@ class QueueManager:
         return self._conn.execute("SELECT guild_id, channel_id, message_id FROM queue_config").fetchall()
 
     def save_queue_roster(self, channel_id: int, players: list[QueuedPlayer]) -> None:
-        payload = [{
+        payload = self._queue_roster_payload(players)
+        self._conn.execute(
+            "INSERT INTO queue_roster (channel_id, players) VALUES (?, ?) "
+            "ON CONFLICT(channel_id) DO UPDATE SET players = excluded.players",
+            (channel_id, json.dumps(payload)),
+        )
+        self._conn.commit()
+
+    @staticmethod
+    def _queue_roster_payload(players: list[QueuedPlayer]) -> list[dict]:
+        return [{
             "user_id": player.user_id,
             "display_name": player.display_name[:100],
             "rank": player.rank.value,
@@ -105,12 +131,37 @@ class QueueManager:
             "joined_at": player.joined_at.isoformat(),
             "party_id": player.party_id,
         } for player in players]
-        self._conn.execute(
-            "INSERT INTO queue_roster (channel_id, players) VALUES (?, ?) "
-            "ON CONFLICT(channel_id) DO UPDATE SET players = excluded.players",
-            (channel_id, json.dumps(payload)),
-        )
-        self._conn.commit()
+
+    def save_staff_queue_change(
+        self,
+        channel_id: int,
+        players: list[QueuedPlayer],
+        *,
+        guild_id: int,
+        actor_id: int,
+        action: str,
+        reason: str,
+    ) -> None:
+        """Persist a staff queue edit and its audit row in one SQLite transaction."""
+        reason = reason.strip()
+        if not action or not reason or len(reason) > 500:
+            raise ValueError("An action and reason of 1–500 characters are required")
+        payload = self._queue_roster_payload(players)
+        try:
+            with self._conn:
+                self._conn.execute(
+                    "INSERT INTO queue_roster (channel_id, players) VALUES (?, ?) "
+                    "ON CONFLICT(channel_id) DO UPDATE SET players = excluded.players",
+                    (channel_id, json.dumps(payload)),
+                )
+                self._conn.execute(
+                    "INSERT INTO match_moderation_audit "
+                    "(match_id, guild_id, actor_id, action, reason, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    (f"queue-{channel_id}", guild_id, actor_id, action, reason, datetime.now(UTC).isoformat()),
+                )
+        except sqlite3.Error:
+            self._conn.rollback()
+            raise
 
     def persisted_queue_rosters(self) -> dict[int, list[QueuedPlayer]]:
         result = {}
@@ -198,6 +249,124 @@ class QueueManager:
             {"actor_id": actor, "action": action, "reason": reason, "created_at": created_at}
             for actor, action, reason, created_at in reversed(rows)
         ]
+
+    def submit_match_feedback(
+        self, match_id: str, guild_id: int, player_id: int, category: str, message: str
+    ) -> int | None:
+        """Save one private report per player/category/match; return None for duplicates."""
+        if category not in {"feedback", "issue"} or not 10 <= len(message.strip()) <= 1000:
+            raise ValueError("Feedback category or message length is invalid")
+        try:
+            cursor = self._conn.execute(
+                "INSERT INTO match_feedback "
+                "(match_id, guild_id, player_id, category, message, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (match_id, guild_id, player_id, category, message.strip(), datetime.now(UTC).isoformat()),
+            )
+            self._conn.commit()
+            return int(cursor.lastrowid)
+        except sqlite3.IntegrityError:
+            self._conn.rollback()
+            return None
+
+    def match_feedback_reports(
+        self, guild_id: int, *, unreviewed_only: bool = True, limit: int = 10
+    ) -> list[dict]:
+        where = "guild_id = ?" + (" AND reviewed_at IS NULL" if unreviewed_only else "")
+        rows = self._conn.execute(
+            "SELECT id, match_id, player_id, category, message, created_at, reviewed_by, reviewed_at "
+            f"FROM match_feedback WHERE {where} ORDER BY id DESC LIMIT ?",
+            (guild_id, max(1, min(int(limit), 100))),
+        ).fetchall()
+        return [
+            {"id": row[0], "match_id": row[1], "player_id": row[2], "category": row[3],
+             "message": row[4], "created_at": row[5], "reviewed_by": row[6], "reviewed_at": row[7]}
+            for row in rows
+        ]
+
+    def unreviewed_feedback_count(self, guild_id: int) -> int:
+        return int(self._conn.execute(
+            "SELECT COUNT(*) FROM match_feedback WHERE guild_id = ? AND reviewed_at IS NULL", (guild_id,)
+        ).fetchone()[0])
+
+    def review_match_feedback(self, report_id: int, guild_id: int, actor_id: int) -> bool:
+        """Mark a report reviewed and record the action atomically in the audit table."""
+        report = self._conn.execute(
+            "SELECT match_id FROM match_feedback WHERE id = ? AND guild_id = ? AND reviewed_at IS NULL",
+            (report_id, guild_id),
+        ).fetchone()
+        if report is None:
+            return False
+        now = datetime.now(UTC).isoformat()
+        with self._conn:
+            cursor = self._conn.execute(
+                "UPDATE match_feedback SET reviewed_by = ?, reviewed_at = ? "
+                "WHERE id = ? AND guild_id = ? AND reviewed_at IS NULL",
+                (actor_id, now, report_id, guild_id),
+            )
+            if cursor.rowcount != 1:
+                return False
+            self._conn.execute(
+                "INSERT INTO match_moderation_audit "
+                "(match_id, guild_id, actor_id, action, reason, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (report[0], guild_id, actor_id, "feedback_reviewed", f"Feedback report #{report_id} reviewed", now),
+            )
+            return True
+
+    def record_reliability_event(
+        self,
+        match_id: str,
+        guild_id: int,
+        player_id: int,
+        event_type: str,
+        reason: str,
+        *,
+        actor_id: int | None = None,
+    ) -> bool:
+        if event_type not in {"missed_lobby", "declined_match"}:
+            raise ValueError("Unsupported reliability event")
+        try:
+            self._conn.execute(
+                "INSERT INTO player_reliability_events "
+                "(match_id, guild_id, player_id, event_type, actor_id, reason, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (match_id, guild_id, player_id, event_type, actor_id, reason[:300], datetime.now(UTC).isoformat()),
+            )
+            self._conn.commit()
+            return True
+        except sqlite3.IntegrityError:
+            self._conn.rollback()
+            return False
+
+    def reliability_summary(self, guild_id: int, player_id: int) -> dict:
+        rows = self._conn.execute(
+            "SELECT event_type, COUNT(*) FROM player_reliability_events "
+            "WHERE guild_id = ? AND player_id = ? GROUP BY event_type",
+            (guild_id, player_id),
+        ).fetchall()
+        events = self._conn.execute(
+            "SELECT match_id, event_type, actor_id, reason, created_at FROM player_reliability_events "
+            "WHERE guild_id = ? AND player_id = ? ORDER BY id DESC LIMIT 10",
+            (guild_id, player_id),
+        ).fetchall()
+        counts = {"missed_lobby": 0, "declined_match": 0}
+        counts.update({event_type: int(count) for event_type, count in rows})
+        return {
+            **counts,
+            "events": [
+                {"match_id": match_id, "event_type": event_type, "actor_id": actor_id,
+                 "reason": reason, "created_at": created_at}
+                for match_id, event_type, actor_id, reason, created_at in events
+            ],
+        }
+
+    def reliability_event_counts(self, guild_id: int) -> dict[str, int]:
+        rows = self._conn.execute(
+            "SELECT event_type, COUNT(*) FROM player_reliability_events WHERE guild_id = ? GROUP BY event_type",
+            (guild_id,),
+        ).fetchall()
+        counts = {"missed_lobby": 0, "declined_match": 0}
+        counts.update({event_type: int(count) for event_type, count in rows})
+        return counts
 
     # ── Panel lifecycle ───────────────────────────────────────────
 

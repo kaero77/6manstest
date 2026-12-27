@@ -1,4 +1,5 @@
 import asyncio
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase
@@ -8,7 +9,7 @@ import discord
 
 from cogs.scrim import ScrimCog
 from models.guild_store import GuildStore
-from models.match import ActiveMatch, MatchState
+from models.match import ActiveMatch, MatchState, TeamSide
 from models.match_history import MatchHistoryStore
 from models.player_store import PlayerStore
 from models.ranks import Rank
@@ -73,19 +74,6 @@ class MatchFlow(IsolatedAsyncioTestCase):
         self.assertEqual(match.state, MatchState.TEAM_SELECT)
         return match
 
-    async def test_my_queue_status_is_ephemeral_and_shows_position(self):
-        player = self.cog._make_queued_player(self.members[0])
-        self.assertTrue(self.cog.channels.join(10, player)[0])
-        panel = QueuePanelView(self.cog, 10)
-        interaction = self.click(self.members[0], self.queue)
-
-        await panel.children[2].callback(interaction)
-
-        sent = interaction.response.send_message.await_args
-        self.assertTrue(sent.kwargs["ephemeral"])
-        self.assertIn("#1 of 6", sent.kwargs["embed"].description)
-        self.assertIn("MMR", sent.kwargs["embed"].description)
-
     async def test_normal_queue_join_confirms_privately_without_public_chat(self):
         panel = QueuePanelView(self.cog, 10)
         interaction = self.click(self.members[0], self.queue)
@@ -133,7 +121,7 @@ class MatchFlow(IsolatedAsyncioTestCase):
         self.assertIn("Teams Locked", embeds[-3].title)
         self.assertIn("Private Match Info", embeds[-2].title)
         self.assertEqual(embeds[-2].description.count("S0007"), 2)
-        self.assertIn("Confirm the Match Result", embeds[-1].title)
+        self.assertIn("Game 1", embeds[-1].title)
         self.assertNotIn("S0007", str(self.queue.send.await_args_list))
 
     async def test_same_random_draw_across_three_live_queues(self):
@@ -234,9 +222,14 @@ class MatchFlow(IsolatedAsyncioTestCase):
         for m in self.members:
             m.move_to.assert_awaited_once()
         result = self.chat.send.await_args.kwargs["view"]
-        self.assertIn("Confirm the Match Result", self.chat.send.await_args.kwargs["embed"].title)
-        for m in self.members[:4]:
-            await result.orange_won.callback(self.click(m, self.chat))
+        self.assertIn("Game 1", self.chat.send.await_args.kwargs["embed"].title)
+        winners_by_game = (TeamSide.ORANGE, TeamSide.BLUE, TeamSide.ORANGE, TeamSide.ORANGE)
+        for winner in winners_by_game:
+            for member in self.members[:4]:
+                button = result.orange_won if winner == TeamSide.ORANGE else result.blue_won
+                last_click = self.click(member, self.chat)
+                await button.callback(last_click)
+                result = last_click.response.edit_message.await_args.kwargs["view"]
         self.assertEqual(match.state, MatchState.DONE)
         self.assertFalse(self.cog._timeout_tasks)
         self.assertFalse(self.cog.channels.all_active_matches())
@@ -249,7 +242,12 @@ class MatchFlow(IsolatedAsyncioTestCase):
         saved = MatchHistoryStore(self.cog.match_history.path).get_result(match.match_id)
         self.assertEqual({r["user_id"] for r in saved["players"] if r["won"]},
                          {p.user_id for p in match.team_orange})
-        self.assertEqual(saved["game_winners"], [])
+        self.assertEqual(saved["game_winners"], ["orange", "blue", "orange", "orange"])
+        self.assertEqual((saved["orange_score"], saved["blue_score"]), (3, 1))
+        self.assertEqual(saved["orange_team"], [p.user_id for p in match.team_orange])
+        self.assertEqual(saved["blue_team"], [p.user_id for p in match.team_blue])
+        self.assertTrue(saved["played_at"])
+        self.assertTrue(all("post_mmr" in row for row in saved["players"]))
         self.assertEqual(saved["winner_side"], "orange")
         posted = next(c.kwargs["embeds"][0] for c in self.queue.send.await_args_list if "embeds" in c.kwargs)
         self.assertNotIn("0–0", posted.description)
@@ -271,6 +269,25 @@ class MatchFlow(IsolatedAsyncioTestCase):
         self.lobby.delete.assert_awaited_once()
         self.assertFalse(self.cog.match_history.recent_results())
 
+    async def test_decline_and_voice_deadline_record_observed_reliability_events(self):
+        panel = QueuePanelView(self.cog, 10)
+        for member in self.members:
+            await panel.children[0].callback(self.click(member, self.queue))
+        match, = self.cog.channels.all_active_matches()
+        interaction = self.click(self.members[0], self.chat)
+        await self.cog.handle_decline(interaction, match.match_id)
+        summary = self.cog.queue_manager.reliability_summary(self.guild.id, self.members[0].id)
+        self.assertEqual(summary["declined_match"], 1)
+
+        panel = QueuePanelView(self.cog, 10)
+        for member in self.members:
+            await panel.children[0].callback(self.click(member, self.queue))
+        match, = self.cog.channels.all_active_matches()
+        match.voice_check_deadline_at = datetime.now(UTC) - timedelta(seconds=60)
+        await self.cog._lobby_timeout(self.guild, match.match_id)
+        totals = self.cog.queue_manager.reliability_event_counts(self.guild.id)
+        self.assertEqual(totals["missed_lobby"], 6)
+
     async def test_manual_selection_and_disputed_result(self):
         match = await self.ready()
         vote = self.chat.send.await_args.kwargs["view"]
@@ -290,6 +307,8 @@ class MatchFlow(IsolatedAsyncioTestCase):
         self.assertFalse(self.cog.match_history.recent_results())
         staff = self.click(self.members[0], self.chat)
         await self.cog.force_end.callback(self.cog, staff, Mock(value="blue"))
+        confirm = staff.response.send_message.await_args.kwargs["view"]
+        await confirm.confirm.callback(staff)
         self.assertEqual(match.state, MatchState.DONE)
         self.assertEqual(self.cog.store.get(6).career_wins, 1)
         self.assertEqual(self.cog.store.get(1).career_losses, 1)
@@ -302,8 +321,11 @@ class MatchFlow(IsolatedAsyncioTestCase):
         error = discord.Forbidden(Mock(status=403, reason="denied"), "embeds")
         self.queue.send.side_effect = [error, None]
         with self.assertLogs(level="ERROR"):
-            for m in self.members[:4]:
-                await result.blue_won.callback(self.click(m, self.chat))
+            for game_number in range(3):
+                for m in self.members[:4]:
+                    last_click = self.click(m, self.chat)
+                    await result.blue_won.callback(last_click)
+                    result = last_click.response.edit_message.await_args.kwargs["view"]
         self.assertIn("/matchhistory", self.queue.send.await_args.kwargs["content"])
         self.assertIn(match.match_id, self.queue.send.await_args.kwargs["content"])
         self.assertEqual(len(self.cog.match_history.recent_results()), 1)

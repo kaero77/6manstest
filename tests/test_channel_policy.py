@@ -1,13 +1,13 @@
 import unittest
-from types import SimpleNamespace
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from models.guild_store import GuildStore
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
 
 from bot import ChannelRestrictedCommandTree
+from models.guild_store import GuildStore
 from services.channel_policy import ChannelRestrictedViewMixin, send_to_allowed_channel
 
 

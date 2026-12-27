@@ -50,9 +50,9 @@ class Results(unittest.IsolatedAsyncioTestCase):
     async def test_one_ballot_per_player_can_change_before_majority(self):
         for uid in (0, 1, 2, 2):
             self.i.user.id = uid
-            await self.cog.handle_winner_vote(self.i, "game", TeamSide.BLUE)
+            await self.cog.handle_winner_vote(self.i, "game", TeamSide.BLUE, 1)
         self.assertEqual(self.m.blue_vote_count(), 3)
-        await self.cog.handle_winner_vote(self.i, "game", TeamSide.ORANGE)
+        await self.cog.handle_winner_vote(self.i, "game", TeamSide.ORANGE, 1)
         self.assertEqual(self.m.blue_vote_count(), 2)
         self.assertEqual(self.m.orange_vote_count(), 1)
         self.cog._finalize_match_winner.assert_not_awaited()
@@ -63,8 +63,11 @@ class Results(unittest.IsolatedAsyncioTestCase):
         async def delay(**kwargs):
             await asyncio.sleep(0)
         self.i.response.edit_message.side_effect = delay
-        await asyncio.gather(*(self.cog.handle_winner_vote(self.i, "game", TeamSide.BLUE) for _ in range(2)))
-        self.cog._finalize_match_winner.assert_awaited_once()
+        await asyncio.gather(*(
+            self.cog.handle_winner_vote(self.i, "game", TeamSide.BLUE, 1) for _ in range(2)
+        ))
+        self.assertEqual((self.m.orange_score, self.m.blue_score), (0, 1))
+        self.cog._finalize_match_winner.assert_not_awaited()
 
     async def test_two_deciding_players_finalize_only_once(self):
         self.m.winner_votes = dict.fromkeys(range(3), TeamSide.ORANGE)
@@ -75,9 +78,10 @@ class Results(unittest.IsolatedAsyncioTestCase):
         async def delay(**kwargs):
             await asyncio.sleep(0)
         self.i.response.edit_message.side_effect = delay
-        await asyncio.gather(*(self.cog.handle_winner_vote(i, "game", TeamSide.ORANGE)
+        await asyncio.gather(*(self.cog.handle_winner_vote(i, "game", TeamSide.ORANGE, 1)
                                for i in (self.i, other)))
-        self.cog._finalize_match_winner.assert_awaited_once_with(self.i.guild, self.m, TeamSide.ORANGE)
+        self.assertEqual((self.m.orange_score, self.m.blue_score), (1, 0))
+        self.cog._finalize_match_winner.assert_not_awaited()
 
     async def test_controls_and_threshold(self):
         self.assertTrue(WinnerVoteView(self.cog, "game").is_persistent())
@@ -159,16 +163,14 @@ class Results(unittest.IsolatedAsyncioTestCase):
     async def test_force_end_does_not_retarget_during_defer(self):
         from unittest.mock import Mock
         self.i.channel_id = 10
-        self.i.followup.send = AsyncMock()
-
-        async def replace_match(**kwargs):
-            self.cog.channels.clear_match("game")
-            self.cog.channels.store_match(ActiveMatch("new", 10, [], state=MatchState.VOTING))
-
-        self.i.response.defer = AsyncMock(side_effect=replace_match)
+        self.i.guild.owner_id = self.i.user.id = 7
         await self.cog.force_end.callback(self.cog, self.i, Mock(value="blue"))
+        confirmation = self.i.response.send_message.await_args.kwargs["view"]
+        self.cog.channels.clear_match("game")
+        self.cog.channels.store_match(ActiveMatch("new", 10, [], state=MatchState.VOTING))
+        await confirmation.confirm.callback(self.i)
         self.cog._finalize_match_winner.assert_not_awaited()
-        self.i.followup.send.assert_awaited_once()
+        self.assertIn("already ended", self.i.response.edit_message.await_args.kwargs["content"])
 
     async def prepare_revert(self):
         self.prepare_game()

@@ -7,9 +7,11 @@ from views.help import HelpView, help_embed
 class HelpUiTests(unittest.IsolatedAsyncioTestCase):
     def test_help_topics_cover_start_queue_match_rank_and_staff(self):
         self.assertIn("/register", help_embed("start").description)
-        self.assertIn("My Queue Status", help_embed("queue").description)
-        self.assertIn("three wins", help_embed("match").description)
+        self.assertIn("wait times", help_embed("queue").description)
+        self.assertNotIn("My Queue Status", help_embed("queue").description)
+        self.assertIn("best-of-five", help_embed("match").description)
         self.assertIn("/leaderboard", help_embed("rank").description)
+        self.assertIn("/season", help_embed("rank").description)
         self.assertIn("/setup validate", help_embed("staff", is_staff=True).description)
         self.assertNotIn("/setup validate", help_embed("staff", is_staff=False).description)
 
@@ -19,6 +21,11 @@ class HelpUiTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("party", commands)
         self.assertTrue({"join", "leave", "queue"} <= commands)
         self.assertNotIn("/party", help_embed("queue").description)
+
+    def test_queue_status_command_is_not_registered(self):
+        from cogs.scrim import ScrimCog
+
+        self.assertFalse(hasattr(ScrimCog, "handle_my_queue_status"))
 
     def test_staff_topic_is_not_offered_to_players(self):
         view = HelpView(is_staff=False)
@@ -37,3 +44,13 @@ class HelpUiTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Queue", kwargs["embed"].title)
         self.assertIs(kwargs["view"], view)
         self.assertEqual([option.value for option in select.options if option.default], ["queue"])
+
+    async def test_expired_help_view_explains_how_to_reopen(self):
+        view = HelpView(is_staff=False)
+        interaction = Mock(edit_original_response=AsyncMock())
+        view.command_interaction = interaction
+
+        await view.on_timeout()
+
+        interaction.edit_original_response.assert_awaited_once()
+        self.assertIn("run `/help`", interaction.edit_original_response.await_args.kwargs["content"].lower())

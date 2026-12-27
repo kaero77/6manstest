@@ -1,3 +1,5 @@
+from datetime import UTC, datetime, timedelta
+
 from models.match import ActiveMatch, MatchState
 from models.matchmaker import party_fits
 from models.queue import QueuedPlayer, ScrimQueue
@@ -30,6 +32,40 @@ class ChannelQueueManager:
         if channel_id not in self._queues:
             self._queues[channel_id] = ScrimQueue(max_size=self.max_size)
         return self._queues[channel_id]
+
+    def inactive_queue_players(
+        self,
+        *,
+        now: datetime | None = None,
+        inactive_for: timedelta = timedelta(hours=1),
+    ) -> dict[int, list[QueuedPlayer]]:
+        """Return players past the queue-wait limit, keeping queued parties together."""
+        current = now or datetime.now(UTC)
+        if current.tzinfo is None:
+            current = current.replace(tzinfo=UTC)
+
+        expired_by_channel: dict[int, list[QueuedPlayer]] = {}
+        for channel_id, queue in self._queues.items():
+            players = queue.list_players()
+            expired_ids = set()
+            expired_party_ids = set()
+            for player in players:
+                joined_at = player.joined_at
+                if joined_at.tzinfo is None:
+                    joined_at = joined_at.replace(tzinfo=UTC)
+                if current - joined_at >= inactive_for:
+                    expired_ids.add(player.user_id)
+                    if player.party_id is not None:
+                        expired_party_ids.add(player.party_id)
+
+            expired = [
+                player
+                for player in players
+                if player.user_id in expired_ids or player.party_id in expired_party_ids
+            ]
+            if expired:
+                expired_by_channel[channel_id] = expired
+        return expired_by_channel
 
     def user_queued_channel(self, user_id: int) -> int | None:
         return self._user_channel.get(user_id)

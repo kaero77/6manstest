@@ -23,7 +23,7 @@ Channels start disabled. A member with **Manage Server** can run `/setup queuepa
 
 ## Queue Panel (Buttons)
 
-Run `/setup queuepanel` in each intended queue channel to post a persistent **Join Queue** / **Leave Queue** / **My Queue Status** panel. The panel shows slots filled out of six, each player's rank and MMR, and a live relative join time. **My Queue Status** privately shows your queue position and wait. Joining and leaving gives private confirmation; routine joins no longer add a public chat message. The panel message ID and waiting queue roster are stored in the existing SQLite QueueManager database and restored after restart.
+Run `/setup queuepanel` in each intended queue channel to post a persistent **Join Queue** / **Leave Queue** panel. It shows capacity, player rank and MMR, and relative wait time. Waiting entries expire after one hour, including after a restart; players receive a DM if their server settings allow it. Join and leave confirmations are private. The panel message ID and waiting roster use the existing SQLite QueueManager store and recover after restart.
 
 Player-facing embeds use a shared SSA 6 Mans visual header, section labels, palette, and footer. Match, team selection, profile, and staff cards keep their next action and key stats near the top. The leaderboard uses circular player avatars, a highlighted top three, and aligned MMR and record columns.
 
@@ -33,8 +33,8 @@ Player-facing embeds use a shared SSA 6 Mans visual header, section labels, pale
 2. The bot links a private match room in the queue. Players and staff can see the room. The lobby card updates as players join or leave lobby voice and shows a Discord countdown to timeout.
 3. Players have 60 seconds to choose a method. A majority ends the vote early. Without one, teams are randomized. Players vote for **Balanced**, **Team Captains**, **Randomise**, or **Choose Teams**. Balanced mode minimizes team MMR difference among valid splits; it does not promise a maximum gap. Draft and self-pick modes are not MMR-balanced.
 4. The bot creates temporary orange and blue voice channels.
-5. After the series, players vote for the overall winner in the private room. Each player has one ballot and can change it until the result is confirmed. Four of six players must agree.
-6. The bot posts the series winner in the queue channel and applies MMR once. MMR changes by **7–13** based on team-average MMR difference.
+5. After each game, players vote for that game's winner in the private room. Each player has one ballot and can change it until the game is confirmed. Four of six players must agree; the first team to three confirmed wins takes the best-of-five series.
+6. The bot posts the series winner and recorded score in the queue channel and applies MMR once, after the series is confirmed. MMR changes by **7–13** based on team-average MMR difference.
 7. Temporary text and voice channels are deleted during normal completion and cancellation. If the process restarts mid-match, the bot cancels the match and retries cleanup for tracked channels; the series does not resume.
 
 ## Commands
@@ -48,9 +48,13 @@ Player-facing embeds use a shared SSA 6 Mans visual header, section labels, pale
 | `/rank` | Your rank, scrim MMR, promotion status |
 | `/profile [player]` | Current and peak MMR, career and seasonal stats |
 | `/leaderboard` | Leaderboard for your rank tier |
+| `/season [season]` | Active or archived seasonal standings and recorded awards (five-match minimum) |
+| `/seasonreset <new season>` | Archive current season and start a manually named season (admin) |
 | `/compare @player` | Compare your profile with another player |
 | `/matchhistory [player]` | Show the player's five latest recorded matches |
+| `/matchups [player]` | Show best teammate/opponent records from saved matches with recorded lineups (three-match minimum) |
 | `/achievements [player]` | Show unlocked profile achievements |
+| `/matchfeedback <match_id> <category> <details>` | Privately send one feedback or issue report per category for a completed match |
 | `/vote @player` | Vote on a promotion trial (three same-rank votes pass) |
 | `/join` / `/leave` / `/queue` | Queue commands (buttons preferred) |
 
@@ -58,9 +62,11 @@ Player-facing embeds use a shared SSA 6 Mans visual header, section labels, pale
 | Command | Description |
 |---------|-------------|
 | `/rankcheck @player <mmr>` | One-time rank check (owner/admin only) |
-| `/clearqueue` | Clear this channel's queue |
+| `/clearqueue` | Confirm before clearing the current queue; a changed roster cancels confirmation (admin) |
+| `/forcequeueadd @player` | Staff-add a ranked player to the current queue; full queues start the normal match flow |
+| `/forcequeueremove @player` | Staff-remove a player; queued party members leave with them |
 | `/forcestart` | Start match with current players |
-| `/forceend` | Cancel scrim or force Orange/Blue win |
+| `/forceend` | Confirm before canceling a scrim or forcing an Orange/Blue result |
 | `/revertmatch` | Revert an already recorded match result (staff only; provide a reason) |
 | `/matchaudit` | View recorded staff actions for a match |
 | `/fixscrimaccess` | Fix players who can't see scrim channels |
@@ -68,6 +74,10 @@ Player-facing embeds use a shared SSA 6 Mans visual header, section labels, pale
 | `/assignrlcs @player <S/X>` | Assign S or X competitive classification |
 | `/resetrankcheck @player` | Allow re-rank-check |
 | `/granttrial @player` | Grant trial for next rank |
+| `/staffoverview` | Private live queue, active match, recent result, and unresolved-result dashboard (admin) |
+| `/queueanalytics` | Private wait-time and match-start analytics from retained results (admin) |
+| `/feedbackreview [report_id]` | Privately list open reports or mark one reviewed in the audit log (admin) |
+| `/reliability @player` | Review observed lobby declines and missed voice deadlines (admin) |
 | `/setup queuepanel` | Post join/leave button panel |
 | `/setup validate` | Check required bot permissions, role hierarchy, channel, and intents |
 | `/setup scrimcategory` | Category for temporary match channels |
@@ -83,7 +93,7 @@ Both `/setup pingbutton` and `/setup_ping_button` are registered by the loaded c
 
 The ping cooldown is process-local and resets when the bot restarts. It is a best-effort anti-spam interval, not durable enforcement.
 
-Staff actions that force or revert a result, or freeze a disputed result, record the actor, reason, action, and timestamp in the existing SQLite QueueManager store. `/matchaudit` displays the recent audit trail for a match.
+Staff actions that force or revert a result, freeze a disputed result, or edit a queue record the actor, reason, action, and timestamp in the existing SQLite QueueManager store. `/matchaudit` displays a match audit; pass `queue-<channel_id>` to view a queue's add/remove audit. Queue roster changes and their audit records are saved together. Force-add still requires an existing player rank and respects active-match, duplicate, and capacity rules. Queue commands must be run in an enabled queue channel.
 
 ## Matchmaking scope currently in code
 
@@ -100,9 +110,9 @@ The current implementation fills the queue for a configured channel. It does not
 3. An admin starts the trial with `/granttrial`; three other players in the same rank use `/vote @player` to approve it
 4. RLCS ranks (S/X) are assigned manually by admins via `/assignrlcs`
 
-Player profile data, including peak and career records, is stored in the existing player store. Rank-local record/streak resets remain on rank changes; career totals persist. Seasonal leaderboard stats use UTC calendar quarters. Match history remains in the existing match history store, which retains the latest 50 results.
+Player profile data, including peak and career records, is stored in the existing player store. Rank-local record/streak resets remain on rank changes; career totals persist. Seasons are manually managed: `/seasonreset <new season>` archives the current totals and resets seasonal stats for all saved players while preserving career stats and MMR. Automatic quarter changes do not reset the active season. Season keys can use labels such as `Season-2` or the existing `2027-Q1` format; archived keys cannot be reused. `/season` shows active standings or archived summaries and award leaders from saved season stats; standings and awards require five matches. Existing player JSON data is kept, and the active season key is saved in backward-compatible metadata. Match history remains in the existing match history store, which retains the latest 50 results. Private match feedback and observed lobby reliability events use additive tables in the existing SQLite QueueManager database; startup creates them without removing or rewriting existing tables.
 
-Achievements are derived from player records: first/10/50 wins, 100 career games, a five-win streak, 1800 peak MMR, and S/X classification.
+Achievements are derived from player records: first/10/50 wins, 100 career games, a five-win streak, 1800 peak MMR, S/X classification, and 80% success with/against a player across at least five recorded matches with saved lineups.
 
 ## Setup
 

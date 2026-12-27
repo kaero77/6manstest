@@ -1,9 +1,10 @@
 import unittest
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 from models.queue import QueuedPlayer
 from models.ranks import Rank
-from views.queue_panel import build_my_queue_embed, build_queue_embed
+from views.queue_panel import QueuePanelView, build_queue_embed
 
 
 class QueueUiTests(unittest.TestCase):
@@ -13,27 +14,20 @@ class QueueUiTests(unittest.TestCase):
 
         embed = build_queue_embed(10, 6, [player])
 
-        self.assertIn("01/06 PLAYERS QUEUED", embed.description)
+        self.assertIn("01 / 06", embed.description)
         self.assertIn("01", embed.fields[0].value)
-        self.assertIn("Rank **C**", embed.fields[0].value)
+        self.assertIn("·  C  ·", embed.fields[0].value)
         self.assertIn("1,444 MMR", embed.fields[0].value)
         self.assertIn(f"<t:{int(joined_at.timestamp())}:R>", embed.fields[0].value)
-        self.assertEqual(embed.author.name, "SSA 6 MANS  •  MATCHMAKING")
         self.assertIn("▰", embed.description)
+        self.assertIsNone(embed.author.name)
+        self.assertIn("SSA 6 Mans", embed.footer.text)
 
-    def test_personal_status_is_private_ready_and_handles_naive_legacy_timestamp(self):
-        joined_at = datetime(2026, 12, 26, 20, 0, 0)
-        player = QueuedPlayer(7, "Seven", Rank.C, 1444, joined_at)
+    def test_queue_panel_has_only_join_and_leave_actions(self):
+        view = QueuePanelView(SimpleNamespace(config=SimpleNamespace(bot_channel_id=10)), 10)
 
-        embed = build_my_queue_embed(10, 6, [player], 7)
-
-        self.assertIn("#1 of 6", embed.description)
-        self.assertIn("Rank **C**", embed.description)
-        self.assertIn("1444 MMR", embed.description)
-        self.assertIn(f"<t:{int(joined_at.replace(tzinfo=UTC).timestamp())}:R>", embed.description)
-
-    def test_personal_status_explains_when_player_is_not_queued(self):
-        embed = build_my_queue_embed(10, 6, [], 7)
-
-        self.assertIn("not in this queue", embed.description)
-        self.assertIn("Join Queue", embed.description)
+        self.assertEqual([button.label for button in view.children], ["Join Queue", "Leave Queue"])
+        self.assertEqual(
+            [button.custom_id for button in view.children],
+            ["scrim:queue:join:10", "scrim:queue:leave:10"],
+        )

@@ -34,7 +34,12 @@ from models.ranks import (
     prev_rank,
     rank_choices,
 )
-from models.seasons import current_season_key, season_values
+from models.seasons import (
+    is_season_key,
+    season_awards,
+    season_standings,
+    season_values,
+)
 from services.channel_policy import send_to_allowed_channel
 from services.embeds import (
     apply_branding,
@@ -66,12 +71,14 @@ from views.match_views import (
     LobbyReadyView,
     WinnerVoteView,
 )
-from views.queue_panel import build_my_queue_embed
+from views.staff_views import StaffActionConfirmView, StaffOverviewView
 
 if TYPE_CHECKING:
     from queue_manager import QueueManager
 
 logger = logging.getLogger(__name__)
+QUEUE_INACTIVITY_TIMEOUT = timedelta(hours=1)
+QUEUE_EXPIRY_CHECK_INTERVAL_SECONDS = 60
 
 
 def is_owner_or_admin(interaction: discord.Interaction) -> bool:
@@ -81,6 +88,18 @@ def is_owner_or_admin(interaction: discord.Interaction) -> bool:
         return True
     if isinstance(interaction.user, discord.Member):
         return interaction.user.guild_permissions.administrator
+    return False
+
+
+def is_owner_or_manager(interaction: discord.Interaction) -> bool:
+    """Match commands registered with manage_guild permission while enforcing it in code."""
+    if interaction.guild is None:
+        return False
+    if interaction.user.id == interaction.guild.owner_id:
+        return True
+    if isinstance(interaction.user, discord.Member):
+        permissions = interaction.user.guild_permissions
+        return permissions.administrator or permissions.manage_guild
     return False
 
 
@@ -101,12 +120,72 @@ class ScrimCog(commands.Cog):
         self.channels = ChannelQueueManager(max_size=config.queue_size)
         self._opening: set[int] = set()
         self._timeout_tasks: dict[str, asyncio.Task] = {}
+        self._queue_expiry_task: asyncio.Task | None = None
         self.queue_manager: QueueManager | None = None
         self.match_history = MatchHistoryStore()
         for entry in self.match_history.pending_results():
             self.channels.result_locks.update(entry.snapshots)
             logger.warning("Unresolved match %s in guild %s. Use /recoverresult.", entry.match_id, entry.guild_id)
         self._startup_recovery_ids: set[str] = set()
+
+    async def cog_load(self) -> None:
+        self._queue_expiry_task = asyncio.create_task(self._queue_expiry_loop())
+
+    def cog_unload(self) -> None:
+        if self._queue_expiry_task is not None:
+            self._queue_expiry_task.cancel()
+
+    async def _queue_expiry_loop(self) -> None:
+        try:
+            await self.bot.wait_until_ready()
+            while not self.bot.is_closed():
+                await self.expire_inactive_queued_players()
+                await asyncio.sleep(QUEUE_EXPIRY_CHECK_INTERVAL_SECONDS)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Queue inactivity cleanup stopped unexpectedly")
+
+    async def expire_inactive_queued_players(self, *, now: datetime | None = None) -> int:
+        """Remove queue entries waiting for an hour and privately notify those players."""
+        expired_by_channel = self.channels.inactive_queue_players(
+            now=now,
+            inactive_for=QUEUE_INACTIVITY_TIMEOUT,
+        )
+        removed_count = 0
+        for channel_id, expired_players in expired_by_channel.items():
+            queue = self.channels.get_queue(channel_id)
+            expired_ids = {player.user_id for player in expired_players}
+            remaining = [player for player in queue.list_players() if player.user_id not in expired_ids]
+
+            if self.queue_manager is not None:
+                try:
+                    self.queue_manager.save_queue_roster(channel_id, remaining)
+                except sqlite3.Error:
+                    logger.exception("Could not persist inactivity cleanup for queue %s", channel_id)
+                    continue
+
+            for player in expired_players:
+                if self.channels.leave(channel_id, player.user_id) is not None:
+                    removed_count += 1
+
+            channel = self.bot.get_channel(channel_id)
+            guild = getattr(channel, "guild", None)
+            for player in expired_players:
+                member = guild.get_member(player.user_id) if guild is not None else None
+                if member is None:
+                    continue
+                try:
+                    await member.send(
+                        "You were removed from the 6 Mans queue after an hour waiting. "
+                        "Join again whenever you’re ready to play."
+                    )
+                except (discord.Forbidden, discord.HTTPException):
+                    logger.info("Could not DM player %s about queue expiry", player.user_id)
+
+            await self._refresh_panel(channel_id)
+            logger.info("Removed %s inactive player(s) from queue %s", len(expired_players), channel_id)
+        return removed_count
 
     def prepare_startup_recovery(self) -> None:
         if self.queue_manager is not None:
@@ -387,6 +466,15 @@ class ScrimCog(commands.Cog):
             return
         await interaction.response.defer()
         if match.state == MatchState.LOBBY_WAIT:
+            if not self._record_reliability_event(
+                interaction.guild.id,
+                match.match_id,
+                interaction.user.id,
+                "declined_match",
+                "Player explicitly declined the lobby.",
+                actor_id=interaction.user.id,
+            ):
+                logger.info("Declined-match event already recorded or unavailable for %s", match.match_id)
             await self._cancel_waiting(interaction.guild, match, "A player declined the lobby.")
 
     async def _lobby_timeout(self, guild, match_id: str) -> None:
@@ -414,10 +502,40 @@ class ScrimCog(commands.Cog):
                 logger.exception("Failed to remind missing players")
         await asyncio.sleep(max(0, deadline - asyncio.get_running_loop().time()))
         if match.state == MatchState.LOBBY_WAIT:
+            missing = self._sync_voice_ready(guild, match)
+            for user_id in missing:
+                if not self._record_reliability_event(
+                    guild.id,
+                    match.match_id,
+                    user_id,
+                    "missed_lobby",
+                    "Player was absent from required voice at the lobby deadline.",
+                ):
+                    logger.info("Missed-lobby event already recorded or unavailable for %s/%s", match.match_id, user_id)
             await self._maybe_start_team_selection(guild, match)
             if match.state == MatchState.LOBBY_WAIT:
                 reason = "Voice confirmation timed out." if not match.all_ready else "Could not post the team vote."
                 await self._cancel_waiting(guild, match, reason)
+
+    def _record_reliability_event(
+        self,
+        guild_id: int,
+        match_id: str,
+        player_id: int,
+        event_type: str,
+        reason: str,
+        *,
+        actor_id: int | None = None,
+    ) -> bool:
+        if self.queue_manager is None:
+            return False
+        try:
+            return self.queue_manager.record_reliability_event(
+                match_id, guild_id, player_id, event_type, reason, actor_id=actor_id
+            )
+        except (sqlite3.Error, ValueError):
+            logger.exception("Could not record %s reliability event for player %s", event_type, player_id)
+            return False
 
     async def _team_select_timeout(self, guild, match_id: str, view, message) -> None:
         await asyncio.sleep(max(0, view.deadline - time.time()))
@@ -782,6 +900,9 @@ class ScrimCog(commands.Cog):
                     trials.append(f"<@{player.user_id}> is eligible to start a Rank {target_rank.value} promotion trial with `/granttrial`.")
 
         # Save to match history
+        for record in player_records:
+            record["post_mmr"] = self.store.get(record["user_id"]).effective_mmr
+            record["delta"] = abs(record["post_mmr"] - record["pre_mmr"])
         self.match_history.add_result(MatchResult(
             match_id=match.match_id,
             guild_id=guild.id,
@@ -792,6 +913,20 @@ class ScrimCog(commands.Cog):
             players=player_records,
             game_winners=[side.value for side in match.game_winners],
             forced=forced,
+            played_at=match.created_at.isoformat(),
+            orange_team=[player.user_id for player in match.team_orange],
+            blue_team=[player.user_id for player in match.team_blue],
+            queue_wait_seconds={
+                player.user_id: max(
+                    0,
+                    int((match.created_at - (
+                        player.joined_at.replace(tzinfo=UTC)
+                        if player.joined_at.tzinfo is None
+                        else player.joined_at.astimezone(UTC)
+                    )).total_seconds()),
+                )
+                for player in match.players
+            },
         ))
 
         return pre_mmr, promotions, demotions, trials, promoted_ids | demoted_ids
@@ -1011,8 +1146,7 @@ class ScrimCog(commands.Cog):
 
         position = next(i for i, queued in enumerate(queue.list_players(), start=1) if queued.user_id == player.user_id)
         await interaction.response.send_message(
-            f"✅ You joined the queue: **#{position} of {queue.max_size}**. "
-            "Use **My Queue Status** on the panel to check your wait.",
+            f"✅ You joined — **#{position} of {queue.max_size}**.",
             ephemeral=True,
         )
         await self._refresh_panel(channel_id)
@@ -1049,52 +1183,6 @@ class ScrimCog(commands.Cog):
         )
         if self.queue_manager:
             await self.queue_manager.refresh_panel(channel_id)
-
-    async def handle_my_queue_status(self, interaction: discord.Interaction, panel_channel_id: int) -> None:
-        user_id = interaction.user.id
-        queue_channel_id = self.channels.user_queued_channel(user_id)
-        if queue_channel_id is not None:
-            queue = self.channels.get_queue(queue_channel_id)
-            embed = build_my_queue_embed(
-                queue_channel_id, queue.max_size, queue.list_players(), user_id
-            )
-            await interaction.response.send_message(embed=embed, ephemeral=True)
-            return
-
-        match = next((m for m in self.channels.all_active_matches() if user_id in m.all_player_ids), None)
-        if match is not None:
-            state = {
-                MatchState.LOBBY_WAIT: "Voice check — join the lobby voice channel",
-                MatchState.TEAM_SELECT: "Team selection — vote in the private match room",
-                MatchState.DRAFTING: "Captains draft — follow the pick buttons",
-                MatchState.CHOOSING: "Choose teams — pick a side in the private match room",
-                MatchState.ACTIVE: "Match in progress — continue through game result votes",
-                MatchState.VOTING: "Result voting — confirm the last game in the private match room",
-            }.get(match.state, match.state.value.replace("_", " ").title())
-            embed = discord.Embed(
-                title="Your Match Status",
-                description=f"**{state}**\nMatch `{match.match_id}`",
-                color=discord.Color.blurple(),
-            )
-            if match.text_channel_id:
-                embed.add_field(name="MATCH ROOM", value=f"<#{match.text_channel_id}>", inline=True)
-            if match.lobby_voice_id and match.state == MatchState.LOBBY_WAIT:
-                embed.add_field(name="LOBBY VOICE", value=f"<#{match.lobby_voice_id}>", inline=True)
-            apply_branding(
-                embed,
-                "PLAYER STATUS",
-                footer_text="Match status updates in your private match room.",
-            )
-            await interaction.response.send_message(embed=embed, ephemeral=True)
-            return
-
-        embed = build_my_queue_embed(
-            panel_channel_id,
-            self.channels.get_queue(panel_channel_id).max_size,
-            self.channels.get_queue(panel_channel_id).list_players(),
-            user_id,
-        )
-        await interaction.response.send_message(embed=embed, ephemeral=True)
 
     async def handle_register(self, interaction: discord.Interaction) -> None:
         guild = interaction.guild
@@ -1154,8 +1242,8 @@ class ScrimCog(commands.Cog):
             logger.exception("Could not record moderation action %s for %s", action, match_id)
             return False
 
-    @app_commands.command(name="matchaudit", description="View the moderation audit for a match (admin)")
-    @app_commands.describe(match_id="Match ID shown in the result or match history")
+    @app_commands.command(name="matchaudit", description="View the moderation audit for a match or queue (staff)")
+    @app_commands.describe(match_id="Match ID, or queue-<channel_id> for staff queue edits")
     @app_commands.default_permissions(manage_guild=True)
     async def match_audit(self, interaction: discord.Interaction, match_id: str) -> None:
         if interaction.guild is None:
@@ -1179,6 +1267,304 @@ class ScrimCog(commands.Cog):
         ]
         await interaction.response.send_message(
             "\n".join(lines) if lines else "No moderation actions recorded for this match.", ephemeral=True
+        )
+
+    def _staff_overview_embed(self, guild: discord.Guild) -> discord.Embed:
+        queue = self.channels.get_queue(self.config.bot_channel_id)
+        now = datetime.now(UTC)
+        queued = queue.list_players()
+        active = [
+            match for match in self.channels.all_active_matches()
+            if match.lobby_channel_id == self.config.bot_channel_id
+        ]
+        embed = discord.Embed(
+            title="Staff Overview",
+            description=f"Live queue and match activity for <#{self.config.bot_channel_id}>.",
+            color=discord.Color.blurple(),
+        )
+        queue_lines = []
+        for index, player in enumerate(queued, start=1):
+            joined_at = player.joined_at
+            if joined_at.tzinfo is None:
+                joined_at = joined_at.replace(tzinfo=UTC)
+            wait = max(0, int((now - joined_at.astimezone(UTC)).total_seconds()))
+            minutes, seconds = divmod(wait, 60)
+            queue_lines.append(
+                f"**#{index}** {player.display_name} · {player.rank.value} · "
+                f"{player.scrim_mmr or 0:,} MMR · {minutes}m {seconds:02d}s"
+            )
+        embed.add_field(
+            name=f"QUEUE · {len(queued)}/{queue.max_size}",
+            value="\n".join(queue_lines) or "No players are waiting.",
+            inline=False,
+        )
+
+        active_lines = [
+            f"`{match.match_id}` · {match.state.value.replace('_', ' ').title()} · "
+            f"{len(match.players)} players · "
+            f"<#{match.text_channel_id}>" if match.text_channel_id else
+            f"`{match.match_id}` · {match.state.value.replace('_', ' ').title()} · {len(match.players)} players"
+            for match in active[:10]
+        ]
+        embed.add_field(
+            name=f"ACTIVE MATCHES · {len(active)}",
+            value="\n".join(active_lines) or "No active matches.",
+            inline=False,
+        )
+
+        recent = [
+            result for result in self.match_history.recent_results(50)
+            if result.get("guild_id") == guild.id
+        ][:5]
+        result_lines = []
+        for result in recent:
+            score = (
+                f" · {result.get('orange_score', 0)}–{result.get('blue_score', 0)}"
+                if result.get("game_winners") else ""
+            )
+            played_at = result.get("played_at")
+            date = ""
+            if played_at:
+                try:
+                    parsed = datetime.fromisoformat(played_at)
+                    if parsed.tzinfo is None:
+                        parsed = parsed.replace(tzinfo=UTC)
+                    date = f" · <t:{int(parsed.timestamp())}:R>"
+                except (TypeError, ValueError, OverflowError):
+                    date = " · date unavailable"
+            result_lines.append(
+                f"`{result.get('match_id', '?')}` · {str(result.get('winner_side', '?')).title()} won"
+                f"{score}{date}"
+            )
+        embed.add_field(
+            name="RECENT RESULTS",
+            value="\n".join(result_lines) or "No saved results for this server.",
+            inline=False,
+        )
+
+        pending = [row for row in self.match_history.pending_results() if row.guild_id == guild.id]
+        attention = [
+            match for match in active
+            if match.state in {MatchState.DISPUTED, MatchState.SAVE_FAILED}
+        ]
+        feedback_count = "Unavailable"
+        reliability_text = "Unavailable"
+        if self.queue_manager:
+            try:
+                feedback_count = str(self.queue_manager.unreviewed_feedback_count(guild.id))
+                reliability = self.queue_manager.reliability_event_counts(guild.id)
+                reliability_text = (
+                    f"Missed lobbies: **{reliability['missed_lobby']}**\n"
+                    f"Declined matches: **{reliability['declined_match']}**"
+                )
+            except sqlite3.Error:
+                logger.exception("Could not read staff overview details for guild %s", guild.id)
+        embed.add_field(
+            name="NEEDS ATTENTION",
+            value=(
+                f"Unresolved result locks: **{len(pending)}**\n"
+                f"Disputed or save-failed matches: **{len(attention)}**\n"
+                f"Unreviewed feedback: **{feedback_count}**"
+            ),
+            inline=True,
+        )
+        embed.add_field(name="RELIABILITY EVENTS", value=reliability_text, inline=True)
+        apply_branding(embed, "STAFF OPERATIONS")
+        return embed
+
+    @app_commands.command(name="staffoverview", description="View live queue and match operations (admin)")
+    @app_commands.default_permissions(administrator=True)
+    async def staff_overview(self, interaction: discord.Interaction) -> None:
+        if not is_owner_or_admin(interaction):
+            await interaction.response.send_message("Only server admins can view the staff overview.", ephemeral=True)
+            return
+        if interaction.guild is None:
+            await interaction.response.send_message("The staff overview is only available in a server.", ephemeral=True)
+            return
+        view = StaffOverviewView(self)
+        view.command_interaction = interaction
+        await interaction.response.send_message(
+            embed=self._staff_overview_embed(interaction.guild),
+            view=view,
+            ephemeral=True,
+        )
+
+    async def handle_staff_overview_refresh(self, interaction: discord.Interaction) -> None:
+        if not is_owner_or_admin(interaction):
+            await interaction.response.send_message("Only server admins can refresh the staff overview.", ephemeral=True)
+            return
+        if interaction.guild is None:
+            await interaction.response.send_message("The staff overview is only available in a server.", ephemeral=True)
+            return
+        await interaction.response.edit_message(
+            embed=self._staff_overview_embed(interaction.guild),
+            view=StaffOverviewView(self),
+        )
+
+    @app_commands.command(name="queueanalytics", description="Review recorded queue waits and activity (admin)")
+    @app_commands.default_permissions(administrator=True)
+    async def queue_analytics(self, interaction: discord.Interaction) -> None:
+        if not is_owner_or_admin(interaction):
+            await interaction.response.send_message("Only server admins can view queue analytics.", ephemeral=True)
+            return
+        if interaction.guild is None:
+            await interaction.response.send_message("Queue analytics are only available in a server.", ephemeral=True)
+            return
+        data = self.match_history.queue_analytics(interaction.guild.id)
+        avg = data["average_wait_seconds"]
+        if avg is None:
+            average_text = "No recorded wait samples yet."
+        else:
+            minutes, seconds = divmod(round(avg), 60)
+            average_text = f"**{minutes}m {seconds:02d}s** across {data['wait_samples']} player entries"
+        busiest = data["busiest_hours_utc"]
+        if busiest:
+            busiest_text = ", ".join(f"{hour:02d}:00–{hour:02d}:59 UTC" for hour in busiest)
+            busiest_text += f" ({data['hourly_matches'][busiest[0]]} match starts)"
+        else:
+            busiest_text = "Not enough recorded match dates yet."
+        embed = discord.Embed(
+            title="Queue Analytics",
+            description=f"Based on this server’s latest **{data['retained_matches']}** retained results (up to 50).",
+            color=discord.Color.blurple(),
+        )
+        embed.add_field(name="AVERAGE QUEUE WAIT", value=average_text, inline=True)
+        embed.add_field(
+            name="MATCH ACTIVITY",
+            value=f"**{data['retained_matches']}** recorded matches · **{data['dated_matches']}** with dates",
+            inline=True,
+        )
+        embed.add_field(name="BUSIEST MATCH STARTS", value=busiest_text, inline=False)
+        embed.set_footer(text="Times use UTC. Older matches without wait/date fields are excluded from those metrics.")
+        apply_branding(embed, "QUEUE ANALYTICS")
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @app_commands.command(name="matchfeedback", description="Privately send feedback or an issue report for a match")
+    @app_commands.describe(match_id="Completed match ID", category="Feedback type", details="What happened or could improve")
+    @app_commands.choices(category=[
+        app_commands.Choice(name="General feedback", value="feedback"),
+        app_commands.Choice(name="Report an issue", value="issue"),
+    ])
+    async def match_feedback(
+        self,
+        interaction: discord.Interaction,
+        match_id: str,
+        category: app_commands.Choice[str],
+        details: str,
+    ) -> None:
+        if interaction.guild is None:
+            await interaction.response.send_message("Match feedback is only available in a server.", ephemeral=True)
+            return
+        normalized_id = match_id.strip().lower()
+        result = self.match_history.get_result(normalized_id)
+        if result is None or result.get("guild_id") != interaction.guild.id:
+            await interaction.response.send_message("That completed match was not found in this server.", ephemeral=True)
+            return
+        if not any(int(row.get("user_id", -1)) == interaction.user.id for row in result.get("players", [])):
+            await interaction.response.send_message("Only players in that match can send its feedback.", ephemeral=True)
+            return
+        details = details.strip()
+        if not 10 <= len(details) <= 1000:
+            await interaction.response.send_message("Please write between 10 and 1,000 characters.", ephemeral=True)
+            return
+        if self.queue_manager is None:
+            await interaction.response.send_message("Feedback storage is unavailable. Please try again later.", ephemeral=True)
+            return
+        try:
+            report_id = self.queue_manager.submit_match_feedback(
+                normalized_id, interaction.guild.id, interaction.user.id, category.value, details
+            )
+        except (sqlite3.Error, ValueError):
+            logger.exception("Could not save feedback for match %s", normalized_id)
+            await interaction.response.send_message("Could not save that report. Please try again later.", ephemeral=True)
+            return
+        if report_id is None:
+            await interaction.response.send_message(
+                "You already sent this type of report for that match.", ephemeral=True
+            )
+            return
+        await interaction.response.send_message(
+            f"Your private {category.name.lower()} was sent to staff as report **#{report_id}**.", ephemeral=True
+        )
+
+    @app_commands.command(name="feedbackreview", description="Review private match feedback reports (admin)")
+    @app_commands.default_permissions(administrator=True)
+    @app_commands.describe(report_id="Mark one report as reviewed; leave blank to list open reports")
+    async def feedback_review(self, interaction: discord.Interaction, report_id: int | None = None) -> None:
+        if not is_owner_or_admin(interaction):
+            await interaction.response.send_message("Only server admins can review feedback.", ephemeral=True)
+            return
+        if interaction.guild is None or self.queue_manager is None:
+            await interaction.response.send_message("Feedback review is unavailable here.", ephemeral=True)
+            return
+        try:
+            if report_id is not None:
+                reviewed = self.queue_manager.review_match_feedback(
+                    report_id, interaction.guild.id, interaction.user.id
+                )
+                await interaction.response.send_message(
+                    f"Report #{report_id} marked reviewed and added to the match audit."
+                    if reviewed else "That open report was not found in this server.",
+                    ephemeral=True,
+                )
+                return
+            reports = self.queue_manager.match_feedback_reports(interaction.guild.id, limit=10)
+        except sqlite3.Error:
+            logger.exception("Could not read or update match feedback")
+            await interaction.response.send_message("Could not access feedback storage. Please retry later.", ephemeral=True)
+            return
+        embed = discord.Embed(
+            title="Open Match Feedback",
+            description="Private reports visible to staff only. Use `/feedbackreview report_id` to mark one reviewed.",
+            color=discord.Color.blurple(),
+        )
+        for report in reports:
+            body = report["message"][:760]
+            embed.add_field(
+                name=f"#{report['id']} · {report['category'].title()} · Match {report['match_id']}",
+                value=f"From <@{report['player_id']}> · {report['created_at']}\n{body}",
+                inline=False,
+            )
+        if not reports:
+            embed.description = "No open reports."
+        apply_branding(embed, "STAFF FEEDBACK")
+        await interaction.response.send_message(
+            embed=embed, ephemeral=True, allowed_mentions=discord.AllowedMentions.none()
+        )
+
+    @app_commands.command(name="reliability", description="Review a player's recorded lobby reliability (admin)")
+    @app_commands.default_permissions(administrator=True)
+    async def reliability(self, interaction: discord.Interaction, player: discord.Member) -> None:
+        if not is_owner_or_admin(interaction):
+            await interaction.response.send_message("Only server admins can review reliability events.", ephemeral=True)
+            return
+        if interaction.guild is None or self.queue_manager is None:
+            await interaction.response.send_message("Reliability history is unavailable here.", ephemeral=True)
+            return
+        try:
+            summary = self.queue_manager.reliability_summary(interaction.guild.id, player.id)
+        except sqlite3.Error:
+            logger.exception("Could not read reliability history for %s", player.id)
+            await interaction.response.send_message("Could not read reliability history. Please try again later.", ephemeral=True)
+            return
+        lines = [
+            f"`{event['match_id']}` · **{event['event_type'].replace('_', ' ').title()}** · "
+            f"{event['created_at']} — {event['reason']}"
+            for event in summary["events"]
+        ]
+        embed = discord.Embed(
+            title=f"Match Reliability · {player.display_name}",
+            description=(
+                f"Missed lobby: **{summary['missed_lobby']}** · "
+                f"Declined: **{summary['declined_match']}**\n"
+                "Counts include explicitly declined lobbies and players absent at the recorded voice deadline."
+            ),
+            color=discord.Color.blurple(),
+        )
+        embed.add_field(name="RECENT EVENTS", value="\n".join(lines) or "No recorded events.", inline=False)
+        apply_branding(embed, "STAFF RELIABILITY")
+        await interaction.response.send_message(
+            embed=embed, ephemeral=True, allowed_mentions=discord.AllowedMentions.none()
         )
 
     async def handle_dispute(self, interaction, match_id):
@@ -1207,7 +1593,13 @@ class ScrimCog(commands.Cog):
                 f"Staff review requested for match {match_id} in <#{match.text_channel_id}>.",
             )
 
-    async def handle_winner_vote(self, interaction: discord.Interaction, match_id: str, side: TeamSide) -> None:
+    async def handle_winner_vote(
+        self,
+        interaction: discord.Interaction,
+        match_id: str,
+        side: TeamSide,
+        game_number: int | None = None,
+    ) -> None:
         match = self.channels.get_match(match_id)
         if match is None or match.state != MatchState.VOTING:
             await interaction.response.send_message("Voting is not active for this match.", ephemeral=True)
@@ -1222,16 +1614,39 @@ class ScrimCog(commands.Cog):
             if match.state != MatchState.VOTING:
                 await interaction.response.send_message("Voting is not active for this match.", ephemeral=True)
                 return
+            game_number = game_number or match.current_game_number
+            if game_number != match.current_game_number:
+                await interaction.response.send_message("That game vote has expired. Use the current vote below.", ephemeral=True)
+                return
             match.winner_votes[interaction.user.id] = side
             required = self._votes_required(match)
             count = match.orange_vote_count() if side == TeamSide.ORANGE else match.blue_vote_count()
-            winner = side if count >= required else None
+            game_winner = side if count >= required else None
+            winner = None
+            next_view = WinnerVoteView(self, match_id, match.current_game_number)
+            if game_winner is not None:
+                winner = match.record_game_winner(game_winner)
+                next_view = None if winner is not None else WinnerVoteView(
+                    self, match_id, match.current_game_number
+                )
             if winner is not None:
                 match.state = MatchState.FINALIZING
             embed = winner_vote_embed(match, required)
+        if game_winner is None:
+            await interaction.response.edit_message(embed=embed, view=next_view)
+            await interaction.followup.send(
+                f"Vote set to {side.value.title()} for game {game_number}. You can change it until confirmed.",
+                ephemeral=True,
+            )
+            return
+
         if winner is None:
-            await interaction.response.edit_message(embed=embed, view=WinnerVoteView(self, match_id))
-            await interaction.followup.send(f"Vote set to {side.value.title()}. You can change it until the result is confirmed.", ephemeral=True)
+            await interaction.response.edit_message(embed=embed, view=next_view)
+            await interaction.followup.send(
+                f"Game {game_number} confirmed: {side.value.title()}. "
+                f"Series score is {match.orange_score}–{match.blue_score}; vote for game {match.current_game_number}.",
+                ephemeral=True,
+            )
             return
 
         try:
@@ -1248,7 +1663,9 @@ class ScrimCog(commands.Cog):
             value=(
                 "`/rank` or `/profile` - rank, current/peak MMR, record and progression\n"
                 "`/leaderboard` - rank leaderboard; includes seasonal MMR and win-rate sorts\n"
-                "`/compare`, `/matchhistory`, `/achievements` - player profile tools\n"
+                "`/season [season]` - active or archived seasonal standings and recorded awards\n"
+                "`/compare`, `/matchhistory`, `/matchups`, `/achievements` - player profile tools\n"
+                "`/matchfeedback` - privately send feedback or report an issue after a match\n"
                 "`/help` - quick start and topic-by-topic guide\n"
                 "`/vote @player` - vote on an active promotion trial\n"
                 "`/join` / `/leave` - queue controls\n"
@@ -1265,8 +1682,13 @@ class ScrimCog(commands.Cog):
                     "`/granttrial @player` - start a qualified promotion trial\n"
                     "`/recoverresult` - inspect or reconcile interrupted result writes\n"
                     "`/autopromo @player` - manually promote a player\n"
-                    "`/clearqueue`, `/forcestart`, `/forceend`, `/revertmatch`, `/matchaudit`, `/fixscrimaccess`\n"
+                    "`/clearqueue`, `/forcequeueadd`, `/forcequeueremove`, `/forcestart`\n"
+                    "`/forceend`, `/revertmatch`, `/matchaudit`, `/fixscrimaccess`\n"
                     "`/setup validate` - check bot permissions, channel, roles, and intents\n"
+                    "`/staffoverview`, `/queueanalytics` - live queue/match status and recorded activity\n"
+                    "`/feedbackreview`, `/reliability @player` - review player reports and observed lobby events\n"
+                    "Queue edits are recorded; inspect them with `/matchaudit queue-<channel_id>`.\n"
+                    "`/seasonreset <new season>` - manually archive and reset seasonal stats\n"
                     "`/setup queuepanel`, `/setup pingbutton`, `/setup rankrole`, `/setup removerankrole`, `/setup list`"
                 ),
                 inline=False,
@@ -1277,9 +1699,11 @@ class ScrimCog(commands.Cog):
     @app_commands.command(name="help", description="Open the player guide and quick-start steps")
     async def help(self, interaction: discord.Interaction) -> None:
         staff = is_owner_or_admin(interaction)
+        view = HelpView(is_staff=staff, channel_id=interaction.channel_id)
+        view.command_interaction = interaction
         await interaction.response.send_message(
             embed=help_embed("start", is_staff=staff),
-            view=HelpView(is_staff=staff, channel_id=interaction.channel_id),
+            view=view,
             ephemeral=True,
         )
 
@@ -1407,6 +1831,92 @@ class ScrimCog(commands.Cog):
         apply_branding(embed, "PLAYER COMPARISON")
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
+    @app_commands.command(name="season", description="Show seasonal standings and recorded awards")
+    @app_commands.describe(season="Optional saved season key; defaults to the currently active season")
+    async def season(self, interaction: discord.Interaction, season: str | None = None) -> None:
+        season_key = season or self.store.active_season_key
+        if not is_season_key(season_key):
+            await interaction.response.send_message(
+                "Use a season key like `2026-Q4`.", ephemeral=True
+            )
+            return
+        try:
+            rows = season_standings(self.store.all_profiles(), season_key)
+        except OSError:
+            logger.exception("Could not prepare season report for %s", season_key)
+            await interaction.response.send_message(
+                "Season data could not be saved. Please try again or ask staff to check bot storage.",
+                ephemeral=True,
+            )
+            return
+        if not rows:
+            await interaction.response.send_message(
+                f"No recorded season totals for **{season_key}** yet. Standings require five matches.",
+                ephemeral=True,
+            )
+            return
+
+        is_current = season_key == self.store.active_season_key
+        state = "Season to date" if is_current else "Archived season"
+        embed = discord.Embed(
+            title=f"Season {season_key} · {state}",
+            description="Standings require five recorded matches. Awards are calculated from saved season stats.",
+            color=discord.Color.blurple(),
+        )
+        standings_text = "\n".join(
+            f"**{index}.** <@{row['user_id']}> · Rank {row['rank'] or '—'} · "
+            f"**{row['final_mmr']:,} MMR** · {row['wins']}–{row['losses']} · {row['win_rate']:.1f}%"
+            for index, row in enumerate(rows[:10], start=1)
+        )
+        embed.add_field(name="SEASON STANDINGS", value=standings_text, inline=False)
+        awards = season_awards(rows)
+        award_labels = (
+            ("top_mmr", "TOP SEASON MMR"),
+            ("most_wins", "MOST WINS"),
+            ("best_win_rate", "BEST WIN RATE"),
+            ("most_improved", "MOST IMPROVED"),
+        )
+        for key, label in award_labels:
+            leaders = awards[key]
+            if not leaders:
+                value = "No qualifying result."
+            else:
+                value = "\n".join(
+                    f"<@{row['user_id']}> · "
+                    + (f"{row['final_mmr']:,} MMR" if key == "top_mmr" else
+                       f"{row['wins']} wins" if key == "most_wins" else
+                       f"{row['win_rate']:.1f}% in {row['games']} matches" if key == "best_win_rate" else
+                       f"{row['mmr_delta']:+,} MMR")
+                    for row in leaders
+                )
+            embed.add_field(name=label, value=value, inline=True)
+        apply_branding(embed, "SEASONAL COMPETITION")
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @app_commands.command(name="seasonreset", description="Manually archive the current season and start another (admin)")
+    @app_commands.describe(season_key="New unique season name, for example Season-2 or 2027-Q1")
+    @app_commands.default_permissions(administrator=True)
+    async def seasonreset(self, interaction: discord.Interaction, season_key: str) -> None:
+        if not is_owner_or_admin(interaction):
+            await interaction.response.send_message("Only admins can start a new season.", ephemeral=True)
+            return
+        try:
+            player_count = self.store.start_new_season(season_key)
+        except ValueError as exc:
+            await interaction.response.send_message(str(exc), ephemeral=True)
+            return
+        except OSError:
+            logger.exception("Could not save manual season reset to %s", season_key)
+            await interaction.response.send_message(
+                "The season could not be saved. No reset was confirmed; check bot storage and try again.",
+                ephemeral=True,
+            )
+            return
+        await interaction.response.send_message(
+            f"Season **{self.store.active_season_key}** is now active. Archived the previous totals and reset season stats for {player_count} saved players. Career stats and MMR were preserved.",
+            ephemeral=True,
+        )
+
     @app_commands.command(name="matchhistory", description="Show a player's recent match results")
     async def matchhistory(self, interaction: discord.Interaction, player: discord.Member | None = None) -> None:
         target = player or interaction.user
@@ -1414,29 +1924,86 @@ class ScrimCog(commands.Cog):
         if not results:
             await interaction.response.send_message(f"No recent match history found for {target.mention}.", ephemeral=True)
             return
-        lines = []
-        for result in results:
-            entry = next(p for p in result.get("players", []) if int(p.get("user_id", -1)) == target.id)
-            outcome = "W" if entry.get("won") else "L"
-            delta = int(entry.get("delta", 0)) * (1 if entry.get("won") else -1)
-            orange, blue = result.get("orange_score", 0), result.get("blue_score", 0)
-            score = f" ({orange}\u2013{blue})" if orange or blue else ""
-            lines.append(
-                f"`{result.get('match_id', '?')}` · {outcome} · {delta:+d} MMR · "
-                f"{result.get('winner_side', '?').title()} won{score}"
-            )
         embed = discord.Embed(
             title=f"Recent Matches  ·  {target.display_name}",
-            description="\n".join(lines),
+            description="Latest recorded results. Older records may not include dates, lineups, or game scores.",
             color=discord.Color.blurple(),
         )
+        for result in results:
+            entry = next((
+                p for p in result.get("players", []) if int(p.get("user_id", -1)) == target.id
+            ), None)
+            if entry is None:
+                continue
+            outcome = "W" if entry.get("won") else "L"
+            pre_mmr = int(entry.get("pre_mmr", 0))
+            legacy_delta = int(entry.get("delta", 0)) * (1 if entry.get("won") else -1)
+            post_mmr = int(entry.get("post_mmr", pre_mmr + legacy_delta))
+            delta = post_mmr - pre_mmr
+            played_at = result.get("played_at")
+            if played_at:
+                try:
+                    played = datetime.fromisoformat(played_at)
+                    if played.tzinfo is None:
+                        played = played.replace(tzinfo=UTC)
+                    date_text = f"<t:{int(played.timestamp())}:D>"
+                except (TypeError, ValueError, OverflowError):
+                    date_text = "Date unavailable"
+            else:
+                date_text = "Date not recorded"
+            orange = " ".join(f"<@{int(uid)}>" for uid in result.get("orange_team", []))
+            blue = " ".join(f"<@{int(uid)}>" for uid in result.get("blue_team", []))
+            if orange and blue:
+                lineups = f"**Orange:** {orange}\n**Blue:** {blue}"
+            else:
+                lineups = "Team lineups were not recorded for this match."
+            score = (
+                f"{int(result.get('orange_score', 0))}–{int(result.get('blue_score', 0))}"
+                if result.get("game_winners") else "Not recorded"
+            )
+            embed.add_field(
+                name=f"{date_text} · {outcome} · {result.get('winner_side', '?').title()} won",
+                value=(
+                    f"Match `{result.get('match_id', '?')}` · Series **{score}**\n"
+                    f"MMR **{pre_mmr:,} → {post_mmr:,}** ({delta:+,})\n{lineups}"
+                ),
+                inline=False,
+            )
         apply_branding(embed, "MATCH HISTORY")
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @app_commands.command(name="matchups", description="See recorded teammate and opponent results")
+    async def matchups(self, interaction: discord.Interaction, player: discord.Member | None = None) -> None:
+        target = player or interaction.user
+        insights = self.match_history.player_pair_insights(target.id, min_games=3)
+
+        def rows(key: str) -> str:
+            entries = insights[key]
+            if not entries:
+                return "Not enough recorded games (3 minimum)."
+            return "\n".join(
+                f"<@{entry['user_id']}> · {entry['games']} games · "
+                f"{entry['wins']}W–{entry['losses']}L · {entry['win_rate']:.1f}%"
+                for entry in entries
+            )
+
+        embed = discord.Embed(
+            title=f"Matchup Insights · {target.display_name}",
+            description="Based only on saved match results with recorded team lineups; ties are shown together.",
+            color=discord.Color.blurple(),
+        )
+        embed.add_field(name="MOST WINS WITH", value=rows("wins_with"), inline=True)
+        embed.add_field(name="MOST LOSSES WITH", value=rows("losses_with"), inline=True)
+        embed.add_field(name="MOST WINS AGAINST", value=rows("wins_against"), inline=True)
+        embed.add_field(name="MOST LOSSES AGAINST", value=rows("losses_against"), inline=True)
+        apply_branding(embed, "MATCHUP INSIGHTS")
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     @app_commands.command(name="achievements", description="Show a player's unlocked achievements")
     async def achievements(self, interaction: discord.Interaction, player: discord.Member | None = None) -> None:
         target = player or interaction.user
-        earned = unlocked_achievements(self.store.get(target.id))
+        pair_stats = self.match_history.player_pair_stats(target.id, min_games=5)
+        earned = unlocked_achievements(self.store.get(target.id), pair_stats)
         description = "\n".join(f"🏅 **{item.name}** — {item.description}" for item in earned) or "No achievements unlocked yet. Play matches to get started."
         embed = discord.Embed(
             title=f"Achievements  ·  {target.display_name}",
@@ -1730,7 +2297,7 @@ class ScrimCog(commands.Cog):
                     previous = max(0, entry.get("pre_mmr", snapshot["scrim_mmr"] + inverse))
                     outcome = "wins" if entry["won"] else "losses"
                     fields = ["games_played", "career_games", outcome, "career_" + outcome]
-                    if snapshot["season_key"] == current_season_key():
+                    if snapshot["season_key"] == self.store.active_season_key:
                         fields.extend(["season_games", "season_" + outcome])
                         snapshot["season_mmr_delta"] += previous - snapshot["scrim_mmr"]
                     for key in fields:
@@ -1813,17 +2380,196 @@ class ScrimCog(commands.Cog):
     @app_commands.command(name="clearqueue", description="Clear the queue in this channel (admin)")
     @app_commands.default_permissions(manage_guild=True)
     async def clear_queue(self, interaction: discord.Interaction) -> None:
+        if not is_owner_or_manager(interaction):
+            await interaction.response.send_message("You need Manage Server permission to clear the queue.", ephemeral=True)
+            return
         if await self._reject_opening(interaction, interaction.channel_id):
             return
-        if self.queue_manager:
-            try:
-                self.queue_manager.clear_queue_roster(interaction.channel_id)
-            except sqlite3.Error:
-                await interaction.response.send_message("Queue storage is unavailable. The queue was not cleared.", ephemeral=True)
+        queue = self.channels.get_queue(interaction.channel_id)
+        roster_signature = [(player.user_id, player.joined_at.isoformat()) for player in queue.list_players()]
+        if not roster_signature:
+            await interaction.response.send_message("The queue is already empty.", ephemeral=True)
+            return
+        view = StaffActionConfirmView(
+            self, "clear_queue", {"channel_id": interaction.channel_id, "roster": roster_signature}, interaction.user.id
+        )
+        view.command_interaction = interaction
+        await interaction.response.send_message(
+            f"Clear all **{len(roster_signature)}** queued players from this channel? New joins cancel this confirmation.",
+            view=view,
+            ephemeral=True,
+        )
+
+    @app_commands.command(name="forcequeueadd", description="Force-add a ranked player to this queue (staff)")
+    @app_commands.describe(player="Ranked player to add to this channel's queue")
+    @app_commands.default_permissions(manage_guild=True)
+    async def force_queue_add(self, interaction: discord.Interaction, player: discord.Member) -> None:
+        if not is_owner_or_manager(interaction):
+            await interaction.response.send_message("You need Manage Server permission to edit the queue.", ephemeral=True)
+            return
+        if not self._require_scrim_channel(interaction):
+            await interaction.response.send_message("Use this command in a channel enabled for 6-mans.", ephemeral=True)
+            return
+        channel_id = interaction.channel_id
+        if await self._reject_opening(interaction, channel_id):
+            return
+        if self.queue_manager is None:
+            await interaction.response.send_message("Queue storage is unavailable. No change was made.", ephemeral=True)
+            return
+        queued_player = self._make_queued_player(player)
+        if queued_player is None:
+            await interaction.response.send_message("That player needs a rank before staff can add them.", ephemeral=True)
+            return
+
+        queue = self.channels.get_queue(channel_id)
+        ok, error = self.channels.join(channel_id, queued_player)
+        if not ok:
+            await interaction.response.send_message(error, ephemeral=True)
+            return
+        try:
+            self.queue_manager.save_staff_queue_change(
+                channel_id,
+                queue.list_players(),
+                guild_id=interaction.guild.id,
+                actor_id=interaction.user.id,
+                action="force_queue_add",
+                reason=f"Staff added player {player.id} to queue channel {channel_id}.",
+            )
+        except (sqlite3.Error, ValueError):
+            self.channels.leave(channel_id, player.id)
+            logger.exception("Could not persist staff queue add for player %s", player.id)
+            await interaction.response.send_message("Queue storage or audit logging failed. No change was made.", ephemeral=True)
+            return
+
+        if queue.is_full():
+            await self._open_queue(
+                interaction,
+                interaction.channel,
+                f"Staff added {player.mention}; the queue is full ({len(queue)}/{queue.max_size}). Setting up the match room.",
+            )
+            return
+        await interaction.response.send_message(
+            f"✅ Added {player.mention} to this queue (**{len(queue)}/{queue.max_size}**). The action was recorded in the queue audit.",
+            ephemeral=True,
+        )
+        await self._refresh_panel(channel_id)
+
+    @app_commands.command(name="forcequeueremove", description="Force-remove a player from this queue (staff)")
+    @app_commands.describe(player="Queued player to remove; their queued party leaves with them")
+    @app_commands.default_permissions(manage_guild=True)
+    async def force_queue_remove(self, interaction: discord.Interaction, player: discord.Member) -> None:
+        if not is_owner_or_manager(interaction):
+            await interaction.response.send_message("You need Manage Server permission to edit the queue.", ephemeral=True)
+            return
+        if not self._require_scrim_channel(interaction):
+            await interaction.response.send_message("Use this command in a channel enabled for 6-mans.", ephemeral=True)
+            return
+        channel_id = interaction.channel_id
+        if await self._reject_opening(interaction, channel_id):
+            return
+        if self.queue_manager is None:
+            await interaction.response.send_message("Queue storage is unavailable. No change was made.", ephemeral=True)
+            return
+        queue = self.channels.get_queue(channel_id)
+        queued_player = next((item for item in queue.list_players() if item.user_id == player.id), None)
+        if queued_player is None:
+            await interaction.response.send_message(f"{player.mention} is not in this queue.", ephemeral=True)
+            return
+        removed_ids = {queued_player.user_id}
+        if queued_player.party_id is not None:
+            removed_ids.update(
+                item.user_id for item in queue.list_players() if item.party_id == queued_player.party_id
+            )
+        remaining = [item for item in queue.list_players() if item.user_id not in removed_ids]
+        try:
+            self.queue_manager.save_staff_queue_change(
+                channel_id,
+                remaining,
+                guild_id=interaction.guild.id,
+                actor_id=interaction.user.id,
+                action="force_queue_remove",
+                reason=f"Staff removed player {player.id} from queue channel {channel_id}.",
+            )
+        except (sqlite3.Error, ValueError):
+            logger.exception("Could not persist staff queue removal for player %s", player.id)
+            await interaction.response.send_message("Queue storage or audit logging failed. No change was made.", ephemeral=True)
+            return
+        self.channels.leave(channel_id, player.id)
+        party_note = " Their queued party was removed with them." if len(removed_ids) > 1 else ""
+        await interaction.response.send_message(
+            f"✅ Removed {player.mention} from this queue ({len(queue)}/{queue.max_size} remain).{party_note} Action recorded in queue audit.",
+            ephemeral=True,
+        )
+        await self._refresh_panel(channel_id)
+
+    async def handle_staff_confirmation(self, interaction, action: str, payload: dict) -> None:
+        if not is_owner_or_manager(interaction):
+            await interaction.response.edit_message(content="You need Manage Server permission to confirm this action.", view=None)
+            return
+        if interaction.guild is None or interaction.channel_id != payload.get("channel_id"):
+            await interaction.response.edit_message(content="This confirmation expired or moved to another channel.", view=None)
+            return
+        if action == "clear_queue":
+            if await self._reject_opening(interaction, interaction.channel_id):
                 return
-        count = self.channels.clear(interaction.channel_id)
-        await interaction.response.send_message(f"Cleared {count} player(s).", ephemeral=True)
-        await self._refresh_panel(interaction.channel_id)
+            queue = self.channels.get_queue(interaction.channel_id)
+            current_roster = [(player.user_id, player.joined_at.isoformat()) for player in queue.list_players()]
+            if current_roster != payload.get("roster"):
+                await interaction.response.edit_message(
+                    content="The queue changed while this was waiting. Run `/clearqueue` again to confirm the current roster.",
+                    view=None,
+                )
+                return
+            if self.queue_manager:
+                try:
+                    self.queue_manager.clear_queue_roster(interaction.channel_id)
+                except sqlite3.Error:
+                    await interaction.response.edit_message(
+                        content="Queue storage is unavailable. The queue was not cleared.", view=None
+                    )
+                    return
+            count = self.channels.clear(interaction.channel_id)
+            await interaction.response.edit_message(content=f"Cleared {count} player(s).", view=None)
+            await self._refresh_panel(interaction.channel_id)
+            return
+
+        if action == "force_end":
+            match_id = payload.get("match_id")
+            match = self.channels.get_match(match_id)
+            if match is None or match.lobby_channel_id != self.config.bot_channel_id:
+                await interaction.response.edit_message(content="That scrim already ended.", view=None)
+                return
+            if match.state in (MatchState.SAVE_FAILED, MatchState.FINALIZING, MatchState.ACTIVE):
+                await interaction.response.edit_message(
+                    content="This scrim changed while you were confirming. No action was taken.", view=None
+                )
+                return
+            action_value = payload["result"]
+            if action_value != "cancel" and match.state not in (MatchState.VOTING, MatchState.DISPUTED):
+                await interaction.response.edit_message(content="Teams are no longer ready for a forced result.", view=None)
+                return
+            reason = (payload.get("reason") or (
+                "Staff cancelled match without MMR changes" if action_value == "cancel"
+                else "Staff forced the series result"
+            )).strip()
+            audit_action = "cancel" if action_value == "cancel" else f"force_{action_value}"
+            if not self._record_moderation_action(
+                interaction.guild.id, match.match_id, interaction.user.id, audit_action, reason
+            ):
+                await interaction.response.edit_message(content="Could not save the audit record. No action was taken.", view=None)
+                return
+            if action_value == "cancel":
+                await interaction.response.edit_message(content=f"Cancelling scrim `{match.match_id}` without MMR changes.", view=None)
+                await self._cancel_waiting(interaction.guild, match, "Cancelled by staff.")
+            else:
+                winner = TeamSide.ORANGE if action_value == "orange" else TeamSide.BLUE
+                await interaction.response.edit_message(content="Saving the confirmed staff result…", view=None)
+                message = await self._finalize_match_winner(interaction.guild, match, winner, forced=True)
+                await interaction.followup.send(message, ephemeral=True)
+            return
+
+        await interaction.response.edit_message(content="This confirmation is no longer valid.", view=None)
+        return
 
     def _staff_target(self, channel_id: int, match_id: str | None) -> tuple[ActiveMatch | None, str]:
         # Resolve in the invoking channel before any Discord request can yield.
@@ -1850,50 +2596,41 @@ class ScrimCog(commands.Cog):
     @app_commands.default_permissions(manage_guild=True)
     async def force_end(self, interaction: discord.Interaction, action: app_commands.Choice[str],
                         match_id: str | None = None, reason: str | None = None) -> None:
+        if not is_owner_or_manager(interaction):
+            await interaction.response.send_message("You need Manage Server permission to force-end matches.", ephemeral=True)
+            return
         if interaction.guild is None:
             return
         match, error = self._staff_target(interaction.channel_id, match_id)
         if match is None:
             await interaction.response.send_message(error, ephemeral=True)
             return
-        await interaction.response.defer(ephemeral=True)
-        try:
-            if self.channels.get_match(match.match_id) is not match:
-                await interaction.followup.send("That scrim already ended.", ephemeral=True)
-                return
-            if match.state == MatchState.SAVE_FAILED:
-                await interaction.followup.send("Storage recovery incomplete. Check player records and match history.", ephemeral=True)
-                return
-            if match.state in (MatchState.FINALIZING, MatchState.ACTIVE):
-                await interaction.followup.send("Match setup or completion is in progress.", ephemeral=True)
-                return
-            if action.value != "cancel" and match.state not in (MatchState.VOTING, MatchState.DISPUTED):
-                await interaction.followup.send("Teams have not been finalized.", ephemeral=True)
-                return
-            if action.value == "cancel":
-                audit_reason = (reason or "Staff cancelled match without MMR changes").strip()
-                if not self._record_moderation_action(
-                    interaction.guild.id, match.match_id, interaction.user.id, "cancel", audit_reason
-                ):
-                    await interaction.followup.send("Could not save the audit record. Match was not cancelled.", ephemeral=True)
-                    return
-                await self._cancel_waiting(interaction.guild, match, "Cancelled by staff.")
-                if interaction.channel_id != match.text_channel_id:
-                    await interaction.followup.send(f"Scrim {match.match_id} cancelled.")
-                return
-            winner = TeamSide.ORANGE if action.value == "orange" else TeamSide.BLUE
-            audit_reason = (reason or "Staff forced the series result").strip()
-            if not self._record_moderation_action(
-                interaction.guild.id, match.match_id, interaction.user.id, f"force_{action.value}", audit_reason
-            ):
-                await interaction.followup.send("Could not save the audit record. Result was not changed.", ephemeral=True)
-                return
-            msg = await self._finalize_match_winner(interaction.guild, match, winner, forced=True)
-            if interaction.channel_id != match.text_channel_id:
-                await interaction.followup.send(msg)
-        except Exception as e:
-            await interaction.followup.send(f"Error: {e}", ephemeral=True)
-            raise
+        if self.channels.get_match(match.match_id) is not match:
+            await interaction.response.send_message("That scrim already ended.", ephemeral=True)
+            return
+        if match.state == MatchState.SAVE_FAILED:
+            await interaction.response.send_message("Storage recovery incomplete. Check player records and match history.", ephemeral=True)
+            return
+        if match.state in (MatchState.FINALIZING, MatchState.ACTIVE):
+            await interaction.response.send_message("Match setup or completion is in progress.", ephemeral=True)
+            return
+        if action.value != "cancel" and match.state not in (MatchState.VOTING, MatchState.DISPUTED):
+            await interaction.response.send_message("Teams have not been finalized.", ephemeral=True)
+            return
+        action_label = "cancel this match without MMR changes" if action.value == "cancel" else f"record {action.value.title()} as the forced series winner and apply MMR"
+        view = StaffActionConfirmView(
+            self,
+            "force_end",
+            {"channel_id": interaction.channel_id, "match_id": match.match_id,
+             "result": action.value, "reason": reason},
+            interaction.user.id,
+        )
+        view.command_interaction = interaction
+        await interaction.response.send_message(
+            f"Confirm: {action_label} for match `{match.match_id}`? This action is recorded in the staff audit.",
+            view=view,
+            ephemeral=True,
+        )
 
     @app_commands.command(name="fixscrimaccess", description="Fix channel permissions for an active scrim (admin)")
     @app_commands.default_permissions(manage_guild=True)
