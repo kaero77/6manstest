@@ -113,7 +113,17 @@ class QueueManager:
         return self._conn.execute("SELECT guild_id, channel_id, message_id FROM queue_config").fetchall()
 
     def save_queue_roster(self, channel_id: int, players: list[QueuedPlayer]) -> None:
-        payload = [{
+        payload = self._queue_roster_payload(players)
+        self._conn.execute(
+            "INSERT INTO queue_roster (channel_id, players) VALUES (?, ?) "
+            "ON CONFLICT(channel_id) DO UPDATE SET players = excluded.players",
+            (channel_id, json.dumps(payload)),
+        )
+        self._conn.commit()
+
+    @staticmethod
+    def _queue_roster_payload(players: list[QueuedPlayer]) -> list[dict]:
+        return [{
             "user_id": player.user_id,
             "display_name": player.display_name[:100],
             "rank": player.rank.value,
@@ -121,12 +131,37 @@ class QueueManager:
             "joined_at": player.joined_at.isoformat(),
             "party_id": player.party_id,
         } for player in players]
-        self._conn.execute(
-            "INSERT INTO queue_roster (channel_id, players) VALUES (?, ?) "
-            "ON CONFLICT(channel_id) DO UPDATE SET players = excluded.players",
-            (channel_id, json.dumps(payload)),
-        )
-        self._conn.commit()
+
+    def save_staff_queue_change(
+        self,
+        channel_id: int,
+        players: list[QueuedPlayer],
+        *,
+        guild_id: int,
+        actor_id: int,
+        action: str,
+        reason: str,
+    ) -> None:
+        """Persist a staff queue edit and its audit row in one SQLite transaction."""
+        reason = reason.strip()
+        if not action or not reason or len(reason) > 500:
+            raise ValueError("An action and reason of 1–500 characters are required")
+        payload = self._queue_roster_payload(players)
+        try:
+            with self._conn:
+                self._conn.execute(
+                    "INSERT INTO queue_roster (channel_id, players) VALUES (?, ?) "
+                    "ON CONFLICT(channel_id) DO UPDATE SET players = excluded.players",
+                    (channel_id, json.dumps(payload)),
+                )
+                self._conn.execute(
+                    "INSERT INTO match_moderation_audit "
+                    "(match_id, guild_id, actor_id, action, reason, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    (f"queue-{channel_id}", guild_id, actor_id, action, reason, datetime.now(UTC).isoformat()),
+                )
+        except sqlite3.Error:
+            self._conn.rollback()
+            raise
 
     def persisted_queue_rosters(self) -> dict[int, list[QueuedPlayer]]:
         result = {}

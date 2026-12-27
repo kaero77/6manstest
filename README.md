@@ -62,6 +62,8 @@ Player-facing embeds use a shared SSA 6 Mans visual header, section labels, pale
 |---------|-------------|
 | `/rankcheck @player <mmr>` | One-time rank check (owner/admin only) |
 | `/clearqueue` | Confirm before clearing the current queue; a changed roster cancels confirmation (admin) |
+| `/forcequeueadd @player` | Staff-add a ranked player to the current queue; full queues start the normal match flow |
+| `/forcequeueremove @player` | Staff-remove a player; queued party members leave with them |
 | `/forcestart` | Start match with current players |
 | `/forceend` | Confirm before canceling a scrim or forcing an Orange/Blue result |
 | `/revertmatch` | Revert an already recorded match result (staff only; provide a reason) |
@@ -90,7 +92,7 @@ Both `/setup pingbutton` and `/setup_ping_button` are registered by the loaded c
 
 The ping cooldown is process-local and resets when the bot restarts. It is a best-effort anti-spam interval, not durable enforcement.
 
-Staff actions that force or revert a result, or freeze a disputed result, record the actor, reason, action, and timestamp in the existing SQLite QueueManager store. `/matchaudit` displays the recent audit trail for a match.
+Staff actions that force or revert a result, freeze a disputed result, or edit a queue record the actor, reason, action, and timestamp in the existing SQLite QueueManager store. `/matchaudit` displays a match audit; pass `queue-<channel_id>` to view a queue's add/remove audit. Queue roster changes and their audit records are saved together. Force-add still requires an existing player rank and respects active-match, duplicate, and capacity rules. Queue commands must be run in an enabled queue channel.
 
 ## Matchmaking scope currently in code
 

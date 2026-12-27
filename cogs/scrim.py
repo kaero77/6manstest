@@ -1225,8 +1225,8 @@ class ScrimCog(commands.Cog):
             logger.exception("Could not record moderation action %s for %s", action, match_id)
             return False
 
-    @app_commands.command(name="matchaudit", description="View the moderation audit for a match (admin)")
-    @app_commands.describe(match_id="Match ID shown in the result or match history")
+    @app_commands.command(name="matchaudit", description="View the moderation audit for a match or queue (staff)")
+    @app_commands.describe(match_id="Match ID, or queue-<channel_id> for staff queue edits")
     @app_commands.default_permissions(manage_guild=True)
     async def match_audit(self, interaction: discord.Interaction, match_id: str) -> None:
         if interaction.guild is None:
@@ -1665,10 +1665,12 @@ class ScrimCog(commands.Cog):
                     "`/granttrial @player` - start a qualified promotion trial\n"
                     "`/recoverresult` - inspect or reconcile interrupted result writes\n"
                     "`/autopromo @player` - manually promote a player\n"
-                    "`/clearqueue`, `/forcestart`, `/forceend`, `/revertmatch`, `/matchaudit`, `/fixscrimaccess`\n"
+                    "`/clearqueue`, `/forcequeueadd`, `/forcequeueremove`, `/forcestart`\n"
+                    "`/forceend`, `/revertmatch`, `/matchaudit`, `/fixscrimaccess`\n"
                     "`/setup validate` - check bot permissions, channel, roles, and intents\n"
                     "`/staffoverview`, `/queueanalytics` - live queue/match status and recorded activity\n"
                     "`/feedbackreview`, `/reliability @player` - review player reports and observed lobby events\n"
+                    "Queue edits are recorded; inspect them with `/matchaudit queue-<channel_id>`.\n"
                     "`/seasonreset <new season>` - manually archive and reset seasonal stats\n"
                     "`/setup queuepanel`, `/setup pingbutton`, `/setup rankrole`, `/setup removerankrole`, `/setup list`"
                 ),
@@ -2326,6 +2328,108 @@ class ScrimCog(commands.Cog):
             view=view,
             ephemeral=True,
         )
+
+    @app_commands.command(name="forcequeueadd", description="Force-add a ranked player to this queue (staff)")
+    @app_commands.describe(player="Ranked player to add to this channel's queue")
+    @app_commands.default_permissions(manage_guild=True)
+    async def force_queue_add(self, interaction: discord.Interaction, player: discord.Member) -> None:
+        if not is_owner_or_manager(interaction):
+            await interaction.response.send_message("You need Manage Server permission to edit the queue.", ephemeral=True)
+            return
+        if not self._require_scrim_channel(interaction):
+            await interaction.response.send_message("Use this command in a channel enabled for 6-mans.", ephemeral=True)
+            return
+        channel_id = interaction.channel_id
+        if await self._reject_opening(interaction, channel_id):
+            return
+        if self.queue_manager is None:
+            await interaction.response.send_message("Queue storage is unavailable. No change was made.", ephemeral=True)
+            return
+        queued_player = self._make_queued_player(player)
+        if queued_player is None:
+            await interaction.response.send_message("That player needs a rank before staff can add them.", ephemeral=True)
+            return
+
+        queue = self.channels.get_queue(channel_id)
+        ok, error = self.channels.join(channel_id, queued_player)
+        if not ok:
+            await interaction.response.send_message(error, ephemeral=True)
+            return
+        try:
+            self.queue_manager.save_staff_queue_change(
+                channel_id,
+                queue.list_players(),
+                guild_id=interaction.guild.id,
+                actor_id=interaction.user.id,
+                action="force_queue_add",
+                reason=f"Staff added player {player.id} to queue channel {channel_id}.",
+            )
+        except (sqlite3.Error, ValueError):
+            self.channels.leave(channel_id, player.id)
+            logger.exception("Could not persist staff queue add for player %s", player.id)
+            await interaction.response.send_message("Queue storage or audit logging failed. No change was made.", ephemeral=True)
+            return
+
+        if queue.is_full():
+            await self._open_queue(
+                interaction,
+                interaction.channel,
+                f"Staff added {player.mention}; the queue is full ({len(queue)}/{queue.max_size}). Setting up the match room.",
+            )
+            return
+        await interaction.response.send_message(
+            f"✅ Added {player.mention} to this queue (**{len(queue)}/{queue.max_size}**). The action was recorded in the queue audit.",
+            ephemeral=True,
+        )
+        await self._refresh_panel(channel_id)
+
+    @app_commands.command(name="forcequeueremove", description="Force-remove a player from this queue (staff)")
+    @app_commands.describe(player="Queued player to remove; their queued party leaves with them")
+    @app_commands.default_permissions(manage_guild=True)
+    async def force_queue_remove(self, interaction: discord.Interaction, player: discord.Member) -> None:
+        if not is_owner_or_manager(interaction):
+            await interaction.response.send_message("You need Manage Server permission to edit the queue.", ephemeral=True)
+            return
+        if not self._require_scrim_channel(interaction):
+            await interaction.response.send_message("Use this command in a channel enabled for 6-mans.", ephemeral=True)
+            return
+        channel_id = interaction.channel_id
+        if await self._reject_opening(interaction, channel_id):
+            return
+        if self.queue_manager is None:
+            await interaction.response.send_message("Queue storage is unavailable. No change was made.", ephemeral=True)
+            return
+        queue = self.channels.get_queue(channel_id)
+        queued_player = next((item for item in queue.list_players() if item.user_id == player.id), None)
+        if queued_player is None:
+            await interaction.response.send_message(f"{player.mention} is not in this queue.", ephemeral=True)
+            return
+        removed_ids = {queued_player.user_id}
+        if queued_player.party_id is not None:
+            removed_ids.update(
+                item.user_id for item in queue.list_players() if item.party_id == queued_player.party_id
+            )
+        remaining = [item for item in queue.list_players() if item.user_id not in removed_ids]
+        try:
+            self.queue_manager.save_staff_queue_change(
+                channel_id,
+                remaining,
+                guild_id=interaction.guild.id,
+                actor_id=interaction.user.id,
+                action="force_queue_remove",
+                reason=f"Staff removed player {player.id} from queue channel {channel_id}.",
+            )
+        except (sqlite3.Error, ValueError):
+            logger.exception("Could not persist staff queue removal for player %s", player.id)
+            await interaction.response.send_message("Queue storage or audit logging failed. No change was made.", ephemeral=True)
+            return
+        self.channels.leave(channel_id, player.id)
+        party_note = " Their queued party was removed with them." if len(removed_ids) > 1 else ""
+        await interaction.response.send_message(
+            f"✅ Removed {player.mention} from this queue ({len(queue)}/{queue.max_size} remain).{party_note} Action recorded in queue audit.",
+            ephemeral=True,
+        )
+        await self._refresh_panel(channel_id)
 
     async def handle_staff_confirmation(self, interaction, action: str, payload: dict) -> None:
         if not is_owner_or_manager(interaction):
