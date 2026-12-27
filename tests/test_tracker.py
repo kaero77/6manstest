@@ -42,6 +42,7 @@ class VerificationTests(unittest.IsolatedAsyncioTestCase):
         self.cog.channels.user_in_active_match.return_value = False
         self.cog.channels.user_queued_channel.return_value = None
         self.cog.guild_store = Mock()
+        self.cog.guild_store.tracker_channels.return_value = (None, None)
         self.cog.bot = Mock()
         self.cog.bot.get_channel.return_value = Mock(spec=discord.TextChannel, guild=Mock(id=8))
 
@@ -73,7 +74,7 @@ class VerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.store.get(1), PlayerStore(self.path).get(1))
 
     async def test_queue_confirmation(self):
-        interaction = Mock(user=Mock(id=1), channel_id=4, response=AsyncMock())
+        interaction = Mock(user=Mock(id=1), channel_id=4, response=AsyncMock(), followup=AsyncMock())
         self.cog._make_queued_player = Mock(return_value=None)
         await self.cog.handle_queue_join(interaction, 4)
         self.cog._make_queued_player.assert_not_called()
@@ -88,6 +89,53 @@ class VerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(p.pending_tracker_url)
         await self.cog.handle_queue_join(interaction, 4, confirmed=view.identity)
         self.cog._make_queued_player.assert_called_once()
+
+    def staff_channel(self):
+        guild = Mock(id=8)
+        staff = Mock(spec=discord.TextChannel, id=12, guild=guild, send=AsyncMock())
+        guild.get_channel.return_value = staff
+        staff.permissions_for.side_effect = lambda who: discord.Permissions(
+            view_channel=who != guild.default_role, send_messages=True)
+        self.cog.guild_store.tracker_channels.return_value = (11, 12)
+        return guild, staff
+
+    async def test_review_notice(self):
+        guild, staff = self.staff_channel()
+        result = await self.cog.submit_tracker(guild, 1, self.link)
+        self.assertIn("notified", result)
+        staff.send.assert_awaited_once()
+        content = staff.send.await_args.kwargs["content"]
+        self.assertIn("<@1>", content)
+        self.assertIn(tracker_url(self.link), content)
+        self.assertIn("/verifytracker", content)
+        await self.cog.submit_tracker(guild, 1, "invalid")
+        staff.send.assert_awaited_once()
+
+    async def test_review_delivery_failure_and_privacy(self):
+        guild, staff = self.staff_channel()
+        staff.send.side_effect = discord.Forbidden(Mock(status=403, reason="Forbidden"), "denied")
+        with self.assertLogs(level="ERROR"):
+            result = await self.cog.submit_tracker(guild, 2, self.link)
+        self.assertIn("could not be notified", result)
+        self.assertEqual(PlayerStore(self.path).get(2).pending_tracker_url, tracker_url(self.link))
+        staff.permissions_for.side_effect = None
+        staff.permissions_for.return_value = discord.Permissions.all()
+        result = await self.cog.submit_tracker(guild, 2, self.link)
+        self.assertIn("could not be notified", result)
+        staff.send.assert_awaited_once()
+
+    async def test_setup_rejects_public_staff_channel(self):
+        guild, staff = self.staff_channel()
+        players = Mock(spec=discord.TextChannel, id=11, guild=guild)
+        interaction = Mock(guild=guild, response=AsyncMock())
+        self.cog.channels.find_match_in_channel.return_value = None
+        setup = ScrimCog.setup_trackerchannels.callback
+        await setup(self.cog, interaction, players, staff)
+        self.cog.guild_store.set_tracker_channels.assert_called_once_with(8, 11, 12)
+        staff.permissions_for.side_effect = None
+        staff.permissions_for.return_value = discord.Permissions.all()
+        await setup(self.cog, interaction, players, staff)
+        self.cog.guild_store.set_tracker_channels.assert_called_once()
 
     async def test_disabled_channel(self):
         ctx = Mock(channel=Mock(spec=discord.TextChannel, id=4), reply=AsyncMock())
