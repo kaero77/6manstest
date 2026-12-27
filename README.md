@@ -6,13 +6,14 @@ Discord bot for organizing 6-man (3v3) scrims with a custom rank system (A–E, 
 
 | Rank | MMR Range |
 |------|-----------|
+| **S** | RLCS — Consistent Top 8 or 1 Top 4 |
+| **X** | RLCS — Consistent Top 12 or 1 Top 8 |
 | **A** | 1800+ |
 | **B** | 1600–1799 |
 | **C** | 1400–1599 |
 | **D** | 1200–1399 |
 | **E** | Below 1200 |
-| **S** | RLCS — Consistent Top 8 or 1 Top 4 |
-| **X** | RLCS — Consistent Top 12 or 1 Top 8 |
+
 
 Use `/rules` in Discord to post the full rules embed.
 
