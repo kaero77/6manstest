@@ -71,7 +71,7 @@ from views.match_views import (
     LobbyReadyView,
     WinnerVoteView,
 )
-from views.staff_views import StaffOverviewView
+from views.staff_views import StaffActionConfirmView, StaffOverviewView
 
 if TYPE_CHECKING:
     from queue_manager import QueueManager
@@ -88,6 +88,18 @@ def is_owner_or_admin(interaction: discord.Interaction) -> bool:
         return True
     if isinstance(interaction.user, discord.Member):
         return interaction.user.guild_permissions.administrator
+    return False
+
+
+def is_owner_or_manager(interaction: discord.Interaction) -> bool:
+    """Match commands registered with manage_guild permission while enforcing it in code."""
+    if interaction.guild is None:
+        return False
+    if interaction.user.id == interaction.guild.owner_id:
+        return True
+    if isinstance(interaction.user, discord.Member):
+        permissions = interaction.user.guild_permissions
+        return permissions.administrator or permissions.manage_guild
     return False
 
 
@@ -1353,9 +1365,11 @@ class ScrimCog(commands.Cog):
         if interaction.guild is None:
             await interaction.response.send_message("The staff overview is only available in a server.", ephemeral=True)
             return
+        view = StaffOverviewView(self)
+        view.command_interaction = interaction
         await interaction.response.send_message(
             embed=self._staff_overview_embed(interaction.guild),
-            view=StaffOverviewView(self),
+            view=view,
             ephemeral=True,
         )
 
@@ -1666,9 +1680,11 @@ class ScrimCog(commands.Cog):
     @app_commands.command(name="help", description="Open the player guide and quick-start steps")
     async def help(self, interaction: discord.Interaction) -> None:
         staff = is_owner_or_admin(interaction)
+        view = HelpView(is_staff=staff)
+        view.command_interaction = interaction
         await interaction.response.send_message(
             embed=help_embed("start", is_staff=staff),
-            view=HelpView(is_staff=staff),
+            view=view,
             ephemeral=True,
         )
 
@@ -2268,17 +2284,94 @@ class ScrimCog(commands.Cog):
     @app_commands.command(name="clearqueue", description="Clear the queue in this channel (admin)")
     @app_commands.default_permissions(manage_guild=True)
     async def clear_queue(self, interaction: discord.Interaction) -> None:
+        if not is_owner_or_manager(interaction):
+            await interaction.response.send_message("You need Manage Server permission to clear the queue.", ephemeral=True)
+            return
         if await self._reject_opening(interaction, interaction.channel_id):
             return
-        if self.queue_manager:
-            try:
-                self.queue_manager.clear_queue_roster(interaction.channel_id)
-            except sqlite3.Error:
-                await interaction.response.send_message("Queue storage is unavailable. The queue was not cleared.", ephemeral=True)
+        queue = self.channels.get_queue(interaction.channel_id)
+        roster_signature = [(player.user_id, player.joined_at.isoformat()) for player in queue.list_players()]
+        if not roster_signature:
+            await interaction.response.send_message("The queue is already empty.", ephemeral=True)
+            return
+        view = StaffActionConfirmView(
+            self, "clear_queue", {"channel_id": interaction.channel_id, "roster": roster_signature}, interaction.user.id
+        )
+        view.command_interaction = interaction
+        await interaction.response.send_message(
+            f"Clear all **{len(roster_signature)}** queued players from this channel? New joins cancel this confirmation.",
+            view=view,
+            ephemeral=True,
+        )
+
+    async def handle_staff_confirmation(self, interaction, action: str, payload: dict) -> None:
+        if not is_owner_or_manager(interaction):
+            await interaction.response.edit_message(content="You need Manage Server permission to confirm this action.", view=None)
+            return
+        if interaction.guild is None or interaction.channel_id != payload.get("channel_id"):
+            await interaction.response.edit_message(content="This confirmation expired or moved to another channel.", view=None)
+            return
+        if action == "clear_queue":
+            if await self._reject_opening(interaction, interaction.channel_id):
                 return
-        count = self.channels.clear(interaction.channel_id)
-        await interaction.response.send_message(f"Cleared {count} player(s).", ephemeral=True)
-        await self._refresh_panel(interaction.channel_id)
+            queue = self.channels.get_queue(interaction.channel_id)
+            current_roster = [(player.user_id, player.joined_at.isoformat()) for player in queue.list_players()]
+            if current_roster != payload.get("roster"):
+                await interaction.response.edit_message(
+                    content="The queue changed while this was waiting. Run `/clearqueue` again to confirm the current roster.",
+                    view=None,
+                )
+                return
+            if self.queue_manager:
+                try:
+                    self.queue_manager.clear_queue_roster(interaction.channel_id)
+                except sqlite3.Error:
+                    await interaction.response.edit_message(
+                        content="Queue storage is unavailable. The queue was not cleared.", view=None
+                    )
+                    return
+            count = self.channels.clear(interaction.channel_id)
+            await interaction.response.edit_message(content=f"Cleared {count} player(s).", view=None)
+            await self._refresh_panel(interaction.channel_id)
+            return
+
+        if action == "force_end":
+            match_id = payload.get("match_id")
+            match = self.channels.get_match(match_id)
+            if match is None or match.lobby_channel_id != self.config.bot_channel_id:
+                await interaction.response.edit_message(content="That scrim already ended.", view=None)
+                return
+            if match.state in (MatchState.SAVE_FAILED, MatchState.FINALIZING, MatchState.ACTIVE):
+                await interaction.response.edit_message(
+                    content="This scrim changed while you were confirming. No action was taken.", view=None
+                )
+                return
+            action_value = payload["result"]
+            if action_value != "cancel" and match.state not in (MatchState.VOTING, MatchState.DISPUTED):
+                await interaction.response.edit_message(content="Teams are no longer ready for a forced result.", view=None)
+                return
+            reason = (payload.get("reason") or (
+                "Staff cancelled match without MMR changes" if action_value == "cancel"
+                else "Staff forced the series result"
+            )).strip()
+            audit_action = "cancel" if action_value == "cancel" else f"force_{action_value}"
+            if not self._record_moderation_action(
+                interaction.guild.id, match.match_id, interaction.user.id, audit_action, reason
+            ):
+                await interaction.response.edit_message(content="Could not save the audit record. No action was taken.", view=None)
+                return
+            if action_value == "cancel":
+                await interaction.response.edit_message(content=f"Cancelling scrim `{match.match_id}` without MMR changes.", view=None)
+                await self._cancel_waiting(interaction.guild, match, "Cancelled by staff.")
+            else:
+                winner = TeamSide.ORANGE if action_value == "orange" else TeamSide.BLUE
+                await interaction.response.edit_message(content="Saving the confirmed staff result…", view=None)
+                message = await self._finalize_match_winner(interaction.guild, match, winner, forced=True)
+                await interaction.followup.send(message, ephemeral=True)
+            return
+
+        await interaction.response.edit_message(content="This confirmation is no longer valid.", view=None)
+        return
 
     def _staff_target(self, channel_id: int, match_id: str | None) -> tuple[ActiveMatch | None, str]:
         # Resolve in the invoking channel before any Discord request can yield.
@@ -2305,50 +2398,41 @@ class ScrimCog(commands.Cog):
     @app_commands.default_permissions(manage_guild=True)
     async def force_end(self, interaction: discord.Interaction, action: app_commands.Choice[str],
                         match_id: str | None = None, reason: str | None = None) -> None:
+        if not is_owner_or_manager(interaction):
+            await interaction.response.send_message("You need Manage Server permission to force-end matches.", ephemeral=True)
+            return
         if interaction.guild is None:
             return
         match, error = self._staff_target(interaction.channel_id, match_id)
         if match is None:
             await interaction.response.send_message(error, ephemeral=True)
             return
-        await interaction.response.defer(ephemeral=True)
-        try:
-            if self.channels.get_match(match.match_id) is not match:
-                await interaction.followup.send("That scrim already ended.", ephemeral=True)
-                return
-            if match.state == MatchState.SAVE_FAILED:
-                await interaction.followup.send("Storage recovery incomplete. Check player records and match history.", ephemeral=True)
-                return
-            if match.state in (MatchState.FINALIZING, MatchState.ACTIVE):
-                await interaction.followup.send("Match setup or completion is in progress.", ephemeral=True)
-                return
-            if action.value != "cancel" and match.state not in (MatchState.VOTING, MatchState.DISPUTED):
-                await interaction.followup.send("Teams have not been finalized.", ephemeral=True)
-                return
-            if action.value == "cancel":
-                audit_reason = (reason or "Staff cancelled match without MMR changes").strip()
-                if not self._record_moderation_action(
-                    interaction.guild.id, match.match_id, interaction.user.id, "cancel", audit_reason
-                ):
-                    await interaction.followup.send("Could not save the audit record. Match was not cancelled.", ephemeral=True)
-                    return
-                await self._cancel_waiting(interaction.guild, match, "Cancelled by staff.")
-                if interaction.channel_id != match.text_channel_id:
-                    await interaction.followup.send(f"Scrim {match.match_id} cancelled.")
-                return
-            winner = TeamSide.ORANGE if action.value == "orange" else TeamSide.BLUE
-            audit_reason = (reason or "Staff forced the series result").strip()
-            if not self._record_moderation_action(
-                interaction.guild.id, match.match_id, interaction.user.id, f"force_{action.value}", audit_reason
-            ):
-                await interaction.followup.send("Could not save the audit record. Result was not changed.", ephemeral=True)
-                return
-            msg = await self._finalize_match_winner(interaction.guild, match, winner, forced=True)
-            if interaction.channel_id != match.text_channel_id:
-                await interaction.followup.send(msg)
-        except Exception as e:
-            await interaction.followup.send(f"Error: {e}", ephemeral=True)
-            raise
+        if self.channels.get_match(match.match_id) is not match:
+            await interaction.response.send_message("That scrim already ended.", ephemeral=True)
+            return
+        if match.state == MatchState.SAVE_FAILED:
+            await interaction.response.send_message("Storage recovery incomplete. Check player records and match history.", ephemeral=True)
+            return
+        if match.state in (MatchState.FINALIZING, MatchState.ACTIVE):
+            await interaction.response.send_message("Match setup or completion is in progress.", ephemeral=True)
+            return
+        if action.value != "cancel" and match.state not in (MatchState.VOTING, MatchState.DISPUTED):
+            await interaction.response.send_message("Teams have not been finalized.", ephemeral=True)
+            return
+        action_label = "cancel this match without MMR changes" if action.value == "cancel" else f"record {action.value.title()} as the forced series winner and apply MMR"
+        view = StaffActionConfirmView(
+            self,
+            "force_end",
+            {"channel_id": interaction.channel_id, "match_id": match.match_id,
+             "result": action.value, "reason": reason},
+            interaction.user.id,
+        )
+        view.command_interaction = interaction
+        await interaction.response.send_message(
+            f"Confirm: {action_label} for match `{match.match_id}`? This action is recorded in the staff audit.",
+            view=view,
+            ephemeral=True,
+        )
 
     @app_commands.command(name="fixscrimaccess", description="Fix channel permissions for an active scrim (admin)")
     @app_commands.default_permissions(manage_guild=True)

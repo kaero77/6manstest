@@ -219,6 +219,37 @@ class LeaderboardView(ChannelRestrictedViewMixin, discord.ui.View):
         self.page_select.callback = self._on_page_change
         self.add_item(self.page_select)
 
+    @discord.ui.button(label="Refresh", style=discord.ButtonStyle.secondary, emoji="🔄")
+    async def refresh(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        self._all = self.cog.store.players_with_rank(Rank(self.rank_value))
+        if not self._all:
+            embed = discord.Embed(
+                title=f"Rank {self.rank_value} · Competitive Ladder",
+                description="No ranked players in this tier right now.",
+                color=COLOR_BLURPLE,
+            )
+            apply_branding(embed, "LEADERBOARD")
+            await interaction.response.edit_message(embed=embed, attachments=[], view=None)
+            self.stop()
+            return
+        self.page = min(self.page, max(1, (len(self._all) + PER_PAGE - 1) // PER_PAGE))
+        await self._rebuild(interaction)
+
+    async def on_timeout(self) -> None:
+        message = getattr(self, "message", None)
+        if message is None:
+            return
+        try:
+            embeds = message.embeds
+            if embeds:
+                embed = discord.Embed.from_dict(embeds[0].to_dict())
+                apply_branding(embed, "LEADERBOARD", footer_text=f"{FOOTER_TEXT} · View expired; run /leaderboard to refresh")
+                await message.edit(embed=embed, view=None)
+            else:
+                await message.edit(content="Leaderboard controls expired. Run `/leaderboard` to reopen them.", view=None)
+        except discord.HTTPException:
+            pass
+
     def _sorted_slice(self) -> tuple[list[PlayerProfile], int, int]:
         profiles = sorted(self._all, key=_sort_key(self.stat))
         total = len(profiles)
@@ -314,5 +345,5 @@ class LeaderboardCog(commands.Cog):
         attachment = await _leaderboard_file(interaction.guild, page_profiles)
 
         view = LeaderboardView(self, interaction.guild.id, all_profiles, rank_value)
-        await interaction.followup.send(embed=embed, file=attachment, view=view)
+        view.message = await interaction.followup.send(embed=embed, file=attachment, view=view)
 

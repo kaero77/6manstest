@@ -44,3 +44,13 @@ class HelpUiTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Queue", kwargs["embed"].title)
         self.assertIs(kwargs["view"], view)
         self.assertEqual([option.value for option in select.options if option.default], ["queue"])
+
+    async def test_expired_help_view_explains_how_to_reopen(self):
+        view = HelpView(is_staff=False)
+        interaction = Mock(edit_original_response=AsyncMock())
+        view.command_interaction = interaction
+
+        await view.on_timeout()
+
+        interaction.edit_original_response.assert_awaited_once()
+        self.assertIn("run `/help`", interaction.edit_original_response.await_args.kwargs["content"].lower())

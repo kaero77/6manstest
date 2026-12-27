@@ -74,3 +74,14 @@ class HelpView(discord.ui.View):
     def __init__(self, *, is_staff: bool) -> None:
         super().__init__(timeout=300)
         self.add_item(HelpTopicSelect(is_staff=is_staff))
+
+    async def on_timeout(self) -> None:
+        interaction = getattr(self, "command_interaction", None)
+        if interaction is None:
+            return
+        try:
+            await interaction.edit_original_response(
+                content="This help menu expired. Run `/help` to open it again.", embed=None, view=None
+            )
+        except discord.HTTPException:
+            pass

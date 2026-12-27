@@ -163,16 +163,14 @@ class Results(unittest.IsolatedAsyncioTestCase):
     async def test_force_end_does_not_retarget_during_defer(self):
         from unittest.mock import Mock
         self.i.channel_id = 10
-        self.i.followup.send = AsyncMock()
-
-        async def replace_match(**kwargs):
-            self.cog.channels.clear_match("game")
-            self.cog.channels.store_match(ActiveMatch("new", 10, [], state=MatchState.VOTING))
-
-        self.i.response.defer = AsyncMock(side_effect=replace_match)
+        self.i.guild.owner_id = self.i.user.id = 7
         await self.cog.force_end.callback(self.cog, self.i, Mock(value="blue"))
+        confirmation = self.i.response.send_message.await_args.kwargs["view"]
+        self.cog.channels.clear_match("game")
+        self.cog.channels.store_match(ActiveMatch("new", 10, [], state=MatchState.VOTING))
+        await confirmation.confirm.callback(self.i)
         self.cog._finalize_match_winner.assert_not_awaited()
-        self.i.followup.send.assert_awaited_once()
+        self.assertIn("already ended", self.i.response.edit_message.await_args.kwargs["content"])
 
     async def prepare_revert(self):
         self.prepare_game()

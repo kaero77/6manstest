@@ -307,6 +307,8 @@ class MatchFlow(IsolatedAsyncioTestCase):
         self.assertFalse(self.cog.match_history.recent_results())
         staff = self.click(self.members[0], self.chat)
         await self.cog.force_end.callback(self.cog, staff, Mock(value="blue"))
+        confirm = staff.response.send_message.await_args.kwargs["view"]
+        await confirm.confirm.callback(staff)
         self.assertEqual(match.state, MatchState.DONE)
         self.assertEqual(self.cog.store.get(6).career_wins, 1)
         self.assertEqual(self.cog.store.get(1).career_losses, 1)

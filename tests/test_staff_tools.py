@@ -9,7 +9,9 @@ import discord
 from cogs.scrim import ScrimCog
 from models.channel_manager import ChannelQueueManager
 from models.match_history import MatchHistoryStore
-from views.staff_views import StaffOverviewView
+from models.queue import QueuedPlayer
+from models.ranks import Rank
+from views.staff_views import StaffActionConfirmView, StaffOverviewView
 
 
 class StaffToolTests(unittest.IsolatedAsyncioTestCase):
@@ -18,6 +20,7 @@ class StaffToolTests(unittest.IsolatedAsyncioTestCase):
         self.cog = object.__new__(ScrimCog)
         self.cog.config = SimpleNamespace(bot_channel_id=10)
         self.cog.channels = ChannelQueueManager()
+        self.cog._opening = set()
         self.cog.match_history = MatchHistoryStore(Path(self.tempdir.name) / "matches.json")
         self.cog.queue_manager = None
         self.guild = MagicMock(spec=discord.Guild, id=1, owner_id=99)
@@ -71,6 +74,43 @@ class StaffToolTests(unittest.IsolatedAsyncioTestCase):
         self.member.guild_permissions.administrator = False
         await ScrimCog.queue_analytics.callback(self.cog, self.interaction)
         self.assertIn("Only server admins", self.interaction.response.send_message.await_args.args[0])
+
+    async def test_clear_queue_requires_confirmation_and_rechecks_roster(self):
+        self.cog.channels.join(10, QueuedPlayer(1, "One", Rank.A))
+        self.interaction.channel_id = 10
+        await ScrimCog.clear_queue.callback(self.cog, self.interaction)
+        confirmation = self.interaction.response.send_message.await_args.kwargs["view"]
+        self.cog.channels.join(10, QueuedPlayer(2, "Two", Rank.A))
+        await confirmation.confirm.callback(self.interaction)
+        self.assertIn("queue changed", self.interaction.response.edit_message.await_args.kwargs["content"].lower())
+        self.assertEqual(len(self.cog.channels.get_queue(10)), 2)
+
+        await ScrimCog.clear_queue.callback(self.cog, self.interaction)
+        confirmation = self.interaction.response.send_message.await_args.kwargs["view"]
+        await confirmation.confirm.callback(self.interaction)
+        self.assertEqual(len(self.cog.channels.get_queue(10)), 0)
+
+    async def test_manage_server_permission_is_enforced_and_preserved(self):
+        self.member.guild_permissions.administrator = False
+        self.member.guild_permissions.manage_guild = True
+        self.cog.channels.join(10, QueuedPlayer(1, "One", Rank.A))
+        self.interaction.channel_id = 10
+
+        await ScrimCog.clear_queue.callback(self.cog, self.interaction)
+
+        self.assertIn("Clear all", self.interaction.response.send_message.await_args.args[0])
+        self.assertEqual(len(self.cog.channels.get_queue(10)), 1)
+
+    async def test_confirmation_is_limited_to_the_admin_who_started_it(self):
+        view = StaffActionConfirmView(self.cog, "clear_queue", {"channel_id": 10}, requester_id=7)
+        intruder = MagicMock()
+        intruder.user.id = 8
+        intruder.response.send_message = AsyncMock()
+
+        allowed = await view.interaction_check(intruder)
+
+        self.assertFalse(allowed)
+        self.assertIn("Only the admin", intruder.response.send_message.await_args.args[0])
 
 
 if __name__ == "__main__":

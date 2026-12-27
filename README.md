@@ -60,9 +60,9 @@ Player-facing embeds use a shared SSA 6 Mans visual header, section labels, pale
 | Command | Description |
 |---------|-------------|
 | `/rankcheck @player <mmr>` | One-time rank check (owner/admin only) |
-| `/clearqueue` | Clear this channel's queue |
+| `/clearqueue` | Confirm before clearing the current queue; a changed roster cancels confirmation (admin) |
 | `/forcestart` | Start match with current players |
-| `/forceend` | Cancel scrim or force Orange/Blue win |
+| `/forceend` | Confirm before canceling a scrim or forcing an Orange/Blue result |
 | `/revertmatch` | Revert an already recorded match result (staff only; provide a reason) |
 | `/matchaudit` | View recorded staff actions for a match |
 | `/fixscrimaccess` | Fix players who can't see scrim channels |
