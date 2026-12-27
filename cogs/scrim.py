@@ -71,6 +71,7 @@ from views.match_views import (
     WinnerVoteView,
 )
 from views.staff_views import StaffActionConfirmView, StaffOverviewView
+from views.tracker import ConfirmName
 
 if TYPE_CHECKING:
     from queue_manager import QueueManager
@@ -1114,13 +1115,26 @@ class ScrimCog(commands.Cog):
         finally:
             await self._refresh_panel(match.lobby_channel_id)
 
-    async def handle_queue_join(self, interaction: discord.Interaction, channel_id: int) -> None:
+    async def handle_queue_join(self, interaction: discord.Interaction, channel_id: int, *, confirmed=None) -> None:
         channel = self.bot.get_channel(channel_id)
         if not isinstance(channel, discord.TextChannel) or channel.guild is None:
             await interaction.response.send_message("Invalid queue channel.", ephemeral=True)
             return
         if not self.guild_store.is_scrim_channel(channel.guild.id, channel_id):
             await interaction.response.send_message("This channel is not enabled for 6-mans.", ephemeral=True)
+            return
+
+        profile = self.store.get(interaction.user.id)
+        if profile.pending_tracker_url:
+            await interaction.response.send_message(
+                "Waiting for staff verification. Use /linktracker if the link changed.", ephemeral=True)
+            return
+        identity = (profile.tracker_url, profile.rl_name)
+        if profile.tracker_url and confirmed != identity:
+            name = discord.utils.escape_markdown(profile.rl_name or "Unknown")
+            await interaction.response.send_message(
+                f"Is **{name}** still your Rocket League name?",
+                view=ConfirmName(self, interaction.user.id, channel_id, identity), ephemeral=True)
             return
 
         queue_rank = self._queue_rank_for_channel(channel.guild, channel_id, interaction.user)
@@ -1730,6 +1744,55 @@ class ScrimCog(commands.Cog):
         apply_branding(embed, "COMPETITIVE RULES")
         await interaction.response.send_message(embed=embed)
 
+    def tracker_busy(self, uid: int) -> bool:
+        return self.channels.user_in_active_match(uid) or self.channels.user_queued_channel(uid) is not None
+
+    def submit_tracker(self, uid: int, link: str) -> str:
+        if self.tracker_busy(uid):
+            return "Leave the queue or finish your match before updating Tracker."
+        try:
+            self.store.submit_tracker(uid, link)
+        except ValueError as exc:
+            return f"Use /linktracker with your full Rocket League Tracker profile URL. {exc}"
+        except OSError:
+            return "Could not save your Tracker. Please try again."
+        return ("Queue access paused for staff review. Use /linktracker if your URL changed. "
+                "Ask an admin to check your name and current 2v2 MMR with /verifytracker.")
+
+    @commands.command(name="rankcheck")
+    async def prefix_rankcheck(self, ctx, *, link: str = ""):
+        if (self.bot.intents.message_content and ctx.guild and isinstance(ctx.channel, discord.TextChannel)
+                and self.guild_store.is_scrim_channel(ctx.guild.id, ctx.channel.id)):
+            await ctx.reply(self.submit_tracker(ctx.author.id, link), mention_author=False)
+
+    @app_commands.command(name="linktracker", description="Submit your RL Tracker for staff review. Pauses queuing until verified.")
+    async def linktracker(self, interaction: discord.Interaction, link: str):
+        await interaction.response.send_message(self.submit_tracker(interaction.user.id, link), ephemeral=True)
+
+    @app_commands.command(name="verifytracker", description="Confirm ownership, current RL name and ranked doubles MMR (admin)")
+    @app_commands.default_permissions(administrator=True)
+    async def verifytracker(self, interaction: discord.Interaction, player: discord.Member,
+                            link: str, name: str, doubles_mmr: app_commands.Range[int, 0, 3000]):
+        if not is_owner_or_admin(interaction) or player.bot:
+            await interaction.response.send_message("Only admins can verify human players.", ephemeral=True)
+            return
+        if self.tracker_busy(player.id):
+            await interaction.response.send_message("Wait until the player is out of queue and match.", ephemeral=True)
+            return
+        try:
+            profile = self.store.verify_tracker(player.id, link, name, doubles_mmr, interaction.user.id)
+        except ValueError as exc:
+            await interaction.response.send_message(str(exc), ephemeral=True)
+            return
+        except OSError:
+            await interaction.response.send_message("Could not save verification. Retry.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        if profile.rank:
+            await self._apply_rank_role(player, profile.rank)
+        rank = profile.rank.value if profile.rank else "unassigned"
+        await interaction.followup.send(f"Tracker verified for <@{player.id}>. 6 Mans rank {rank}.", ephemeral=True)
+
     @app_commands.command(name="rankcheck", description="Rank check a player (admin)")
     @app_commands.describe(player="Player to rank check", mmr="Their Rocket League MMR")
     @app_commands.default_permissions(administrator=True)
@@ -1762,7 +1825,12 @@ class ScrimCog(commands.Cog):
         target = player or interaction.user
         profile = self.store.get(target.id)
         if profile.rank is None:
-            await interaction.response.send_message("No rank assigned yet.", ephemeral=True)
+            message = "No rank assigned yet."
+            if profile.pending_tracker_url:
+                message += f" Awaiting staff review of <{profile.pending_tracker_url}>."
+            elif profile.tracker_url:
+                message += f" Linked Tracker <{profile.tracker_url}>."
+            await interaction.response.send_message(message, ephemeral=True)
             return
         position = leaderboard_position(self.store, profile)
         status = check_promotion_status(self.store, profile)

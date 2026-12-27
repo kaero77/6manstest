@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import os
 from pathlib import Path
 
 import discord
@@ -59,6 +60,7 @@ class ChannelRestrictedCommandTree(app_commands.CommandTree):
 class ScrimBot(commands.Bot):
     def __init__(self) -> None:
         intents = discord.Intents.default()
+        intents.message_content = os.getenv("ENABLE_PREFIX_RANKCHECK") == "1"
         intents.members = True
         intents.guilds = True
         intents.voice_states = True
