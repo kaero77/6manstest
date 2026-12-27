@@ -6,7 +6,9 @@ from unittest.mock import AsyncMock, Mock, patch
 import discord
 
 from cogs.scrim import ScrimCog
+from models.guild_store import GuildStore
 from models.player_store import PlayerStore
+from views.tracker import TrackerReview
 from models.ranks import Rank
 from services.tracker import tracker_key, tracker_url
 
@@ -43,6 +45,7 @@ class VerificationTests(unittest.IsolatedAsyncioTestCase):
         self.cog.channels.user_queued_channel.return_value = None
         self.cog.guild_store = Mock()
         self.cog.guild_store.tracker_channels.return_value = (None, None)
+        self.cog.guild_store.tracker_cooldown.return_value = 0
         self.cog.bot = Mock()
         self.cog.bot.get_channel.return_value = Mock(spec=discord.TextChannel, guild=Mock(id=8))
 
@@ -95,7 +98,7 @@ class VerificationTests(unittest.IsolatedAsyncioTestCase):
         staff = Mock(spec=discord.TextChannel, id=12, guild=guild, send=AsyncMock())
         guild.get_channel.return_value = staff
         staff.permissions_for.side_effect = lambda who: discord.Permissions(
-            view_channel=who != guild.default_role, send_messages=True)
+            view_channel=who != guild.default_role, send_messages=True, embed_links=True)
         self.cog.guild_store.tracker_channels.return_value = (11, 12)
         return guild, staff
 
@@ -104,10 +107,10 @@ class VerificationTests(unittest.IsolatedAsyncioTestCase):
         result = await self.cog.submit_tracker(guild, 1, self.link)
         self.assertIn("notified", result)
         staff.send.assert_awaited_once()
-        content = staff.send.await_args.kwargs["content"]
+        content = staff.send.await_args.kwargs["embed"].description
         self.assertIn("<@1>", content)
         self.assertIn(tracker_url(self.link), content)
-        self.assertIn("/verifytracker", content)
+        self.assertEqual(staff.send.await_args.kwargs["view"].children[0].label, "Review & approve")
         await self.cog.submit_tracker(guild, 1, "invalid")
         staff.send.assert_awaited_once()
 
@@ -142,3 +145,77 @@ class VerificationTests(unittest.IsolatedAsyncioTestCase):
         self.cog.guild_store.is_scrim_channel.return_value = False
         await ScrimCog.prefix_rankcheck.callback(self.cog, ctx, link=self.link)
         ctx.reply.assert_not_awaited()
+
+    async def open_popup(self):
+        guild, staff = self.staff_channel()
+        guild.owner_id = 9
+        guild.get_member.return_value = Mock(id=1, bot=False)
+        self.cog.bot.user.id = 22
+        self.cog._apply_rank_role = AsyncMock()
+        await self.cog.submit_tracker(guild, 1, self.link)
+        receipt = staff.send.await_args.kwargs
+        self.cog.store = PlayerStore(self.path)
+        message = Mock(embeds=[receipt["embed"]], author=Mock(id=22), edit=AsyncMock())
+        action = Mock(guild=guild, user=Mock(id=9), channel_id=12, message=message,
+                      response=AsyncMock(), followup=AsyncMock())
+        view = TrackerReview(self.cog)
+        self.assertTrue(view.is_persistent())
+        await view.review.callback(action)
+        modal = action.response.send_modal.await_args.args[0]
+        self.assertEqual(modal.name_field.default, "example")
+        modal.name_field._value = "Example"
+        modal.rating._value = "1620"
+        return action, modal, view
+
+    async def test_popup_approval_and_double_click(self):
+        action, modal, view = await self.open_popup()
+        await modal.on_submit(action)
+        profile = PlayerStore(self.path).get(1)
+        self.assertEqual((profile.rl_name, profile.tracker_2v2_mmr), ("Example", 1620))
+        self.assertIsNone(profile.pending_tracker_url)
+        self.assertIsNone(action.message.edit.await_args.kwargs["view"])
+        await modal.on_submit(action)
+        self.cog._apply_rank_role.assert_awaited_once()
+
+    async def test_stale_modal_and_permissions(self):
+        action, modal, view = await self.open_popup()
+        for uid in (1, 7):
+            action.user.id = uid
+            await view.review.callback(action)
+            await modal.on_submit(action)
+        action.response.send_modal.assert_awaited_once()
+        action.user.id = 9
+        action.channel_id = 11
+        await modal.on_submit(action)
+        action.channel_id = 12
+        modal.rating._value = "3001"
+        await modal.on_submit(action)
+        modal.rating._value = "1200"
+        await self.cog.submit_tracker(action.guild, 1, self.link)
+        await modal.on_submit(action)
+        self.cog._apply_rank_role.assert_not_awaited()
+        self.assertTrue(self.cog.store.get(1).pending_tracker_url)
+
+    async def test_cooldown_after_approval_restart_and_expiration(self):
+        path = self.path.with_name("guilds.json")
+        guild = Mock(id=8)
+        self.cog.guild_store = GuildStore(path)
+        self.cog.guild_store.set_tracker_cooldown(8, 60)
+        self.cog.guild_store = GuildStore(path)
+        await self.cog.submit_tracker(guild, 1, self.link)
+        await self.cog.submit_tracker(guild, 1, self.link + "2")
+        with patch("time.time", return_value=10000):
+            self.store.verify_tracker(1, self.link + "2", "Name", 1600, 9, guild_id=8)
+        self.cog.store = PlayerStore(self.path)
+        with patch("time.time", return_value=13599):
+            self.assertIn("<t:13600:R>", await self.cog.submit_tracker(guild, 1, self.link))
+            self.assertIsNone(self.cog.store.get(1).pending_tracker_url)
+            self.assertIsNone(self.cog.tracker_wait(7, 1))
+            message = await self.cog.submit_tracker(guild, 1, self.link + "2", renamed=True)
+            self.assertIn("Queuing paused", message)
+            self.assertTrue(PlayerStore(self.path).get(1).pending_tracker_url)
+        with patch("time.time", return_value=13600):
+            self.assertIsNone(self.cog.tracker_wait(8, 1))
+        self.cog.guild_store.set_tracker_cooldown(8, 0)
+        with patch("time.time", return_value=10001):
+            self.assertIsNone(self.cog.tracker_wait(8, 1))

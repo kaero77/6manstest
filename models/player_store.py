@@ -1,4 +1,6 @@
 import json
+import secrets
+import time
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -45,6 +47,8 @@ class PlayerProfile:
     season_peak_mmr: int = 0
     season_history: dict[str, dict] = field(default_factory=dict)
     trial_rank: Rank | None = None
+    tracker_review_id: str | None = None
+    tracker_approved_at: dict[str, int] = field(default_factory=dict)
     tracker_url: str | None = None
     pending_tracker_url: str | None = None
     rl_name: str | None = None
@@ -100,6 +104,8 @@ class PlayerProfile:
             "season_peak_mmr": self.season_peak_mmr,
             "season_history": self.season_history,
             "trial_rank": self.trial_rank.value if self.trial_rank else None,
+            "tracker_review_id": self.tracker_review_id,
+            "tracker_approved_at": self.tracker_approved_at,
             "tracker_url": self.tracker_url,
             "pending_tracker_url": self.pending_tracker_url,
             "rl_name": self.rl_name,
@@ -138,6 +144,8 @@ class PlayerProfile:
             season_history={str(key): value for key, value in data.get("season_history", {}).items()
                             if isinstance(value, dict)},
             trial_rank=Rank(data["trial_rank"]) if data.get("trial_rank") else None,
+            tracker_review_id=data.get("tracker_review_id"),
+            tracker_approved_at=data.get("tracker_approved_at", {}),
             tracker_url=data.get("tracker_url"),
             pending_tracker_url=data.get("pending_tracker_url"),
             rl_name=data.get("rl_name"),
@@ -227,20 +235,23 @@ class PlayerStore:
             raise ValueError("That Tracker is already verified for another player.")
         return link
 
-    def submit_tracker(self, uid: int, raw: str) -> None:
+    def submit_tracker(self, uid: int, raw: str, *, guild_id: int = 0) -> None:
         link = self._available_tracker(uid, raw)
         profile = self.get(uid)
-        previous = profile.pending_tracker_url
+        previous = profile.pending_tracker_url, profile.tracker_review_id
+        profile.tracker_review_id = f"{guild_id}:{secrets.token_hex(8)}"
         profile.pending_tracker_url = link
         try:
             self._save()
         except Exception:
-            profile.pending_tracker_url = previous
+            profile.pending_tracker_url, profile.tracker_review_id = previous
             raise
 
-    def verify_tracker(self, uid: int, raw: str, name: str, mmr: int, staff: int) -> PlayerProfile:
+    def verify_tracker(self, uid: int, raw: str, name: str, mmr: int, staff: int, *, guild_id: int = 0) -> PlayerProfile:
         link = self._available_tracker(uid, raw)
         profile = self.get(uid)
+        if profile.tracker_review_id and not profile.tracker_review_id.startswith(f"{guild_id}:"):
+            raise ValueError("Review this submission in its original server.")
         if profile.pending_tracker_url != link:
             raise ValueError("That link does not match the pending submission. Check /profile.")
         name = name.strip()
@@ -251,6 +262,8 @@ class PlayerStore:
         previous = deepcopy(profile.__dict__)
         profile.tracker_url = link
         profile.pending_tracker_url = None
+        profile.tracker_review_id = None
+        profile.tracker_approved_at[str(guild_id)] = int(time.time())
         profile.rl_name = name
         profile.tracker_verified_by = staff
         profile.tracker_2v2_mmr = mmr

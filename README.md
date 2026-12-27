@@ -172,7 +172,7 @@ Guild config (roles, channels) is stored in `data/guild.json`. Player data in `d
 
 With Manage Server, run `/setup trackerchannels players:#link-tracker staff:#tracker-review`.
 Choose two different permanent text channels. The bot needs View Channel and Send Messages
-in both. Hide the review channel from @everyone and check that only staff roles and the
+in both, plus Embed Links in staff review. Hide the review channel from @everyone and check that only staff roles and the
 bot have access. Do not enable a queue there. Neither channel needs a queue panel.
 
 Once configured, only the player channel accepts submissions. The staff channel receives
@@ -187,9 +187,17 @@ The link appears on `/profile` for other players to see. Linking is optional.
 For the public `!rankcheck <URL>` alias, enable Message Content Intent in the Discord
 developer portal, set `ENABLE_PREFIX_RANKCHECK=1` in .env and restart.
 
-An admin other than the player must check ownership independently, open the pending
-link in `/profile`, and run `/verifytracker player link name doubles_mmr` with the
-current ranked 2v2 rating. A URL alone proves neither ownership nor rating.
+An admin other than the player clicks **Open Tracker**, checks ownership and the
+current Rocket League name, then clicks **Review & approve**. Confirm or correct
+the name and enter the current ranked 2v2 MMR. Epic profile URLs suggest a name,
+which staff must check. Submitting approves the player. Only the newest request
+works, even after restarts. For older messages or missing buttons use
+`/verifytracker player link name doubles_mmr` with the link from `/profile`.
+
+Use `/setup trackercooldown minutes:1440` for a day or choose 0 to disable (default).
+The current setting applies to the last approval in this server. Pending corrections
+do not restart the timer. A name change reported during the wait pauses queuing.
+Submit the current link after expiry to notify staff.
 First verification places unranked or newly registered E players using the existing
 thresholds. Reverification preserves competitive progress. The displayed rating is a snapshot.
 
