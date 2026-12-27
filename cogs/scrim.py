@@ -378,6 +378,41 @@ class ScrimCog(commands.Cog):
             return f"📈 <@{member_id}> automatically ranked as **{tier_name}**!"
         return None
 
+    async def _notify_match_players(self, guild: discord.Guild, match: ActiveMatch) -> None:
+        """DM each player a direct link to their new lobby voice channel."""
+        if match.lobby_voice_id is None:
+            return
+
+        voice_url = f"https://discord.com/channels/{guild.id}/{match.lobby_voice_id}"
+        embed = discord.Embed(
+            title=f"Match Ready · #{match.match_number}",
+            description=(
+                "Your 6 Mans match is ready. Join the lobby voice channel now "
+                "to complete the voice check and continue to team selection."
+            ),
+            color=discord.Color.blurple(),
+        )
+        embed.add_field(name="Lobby voice", value=f"<#{match.lobby_voice_id}>", inline=False)
+
+        for player in match.players:
+            member = guild.get_member(player.user_id) or self.bot.get_user(player.user_id)
+            if member is None:
+                logger.info("Could not resolve player %s to DM about match %s", player.user_id, match.match_id)
+                continue
+
+            view = discord.ui.View(timeout=None)
+            view.add_item(
+                discord.ui.Button(
+                    label="Join Match Voice",
+                    style=discord.ButtonStyle.link,
+                    url=voice_url,
+                )
+            )
+            try:
+                await member.send(embed=embed, view=view)
+            except (discord.Forbidden, discord.HTTPException):
+                logger.info("Could not DM player %s about ready match %s", player.user_id, match.match_id)
+
     async def _begin_lobby(self, channel: discord.TextChannel, players: list[QueuedPlayer]) -> None:
         guild = channel.guild
         match = ActiveMatch.new(
@@ -413,6 +448,7 @@ class ScrimCog(commands.Cog):
                 if lobby_message is None:
                     raise RuntimeError("Private lobby message was blocked by the channel policy")
                 match.lobby_message_id = lobby_message.id
+                await self._notify_match_players(guild, match)
                 try:
                     await send_to_allowed_channel(
                         channel, channel.id,
