@@ -26,5 +26,8 @@ class ConfirmName(discord.ui.View):
         elif not self.cog.guild_store.is_scrim_channel(interaction.guild_id, self.channel_id):
             message = "This queue is disabled."
         else:
-            message = self.cog.submit_tracker(self.uid, profile.tracker_url)
+            await interaction.response.defer(ephemeral=True)
+            message = await self.cog.submit_tracker(interaction.guild, self.uid, profile.tracker_url, renamed=True)
+            await interaction.followup.send(message, ephemeral=True)
+            return
         await interaction.response.send_message(message, ephemeral=True)

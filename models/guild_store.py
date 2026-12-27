@@ -15,6 +15,8 @@ class GuildConfig:
     scrim_category_id: int | None = None
     match_counters: dict[int, int] = field(default_factory=dict)
     channel_rank_links: dict[int, int] = field(default_factory=dict)
+    tracker_link_id: int | None = None
+    tracker_staff_id: int | None = None
     ping_buttons: dict[int, dict] = field(default_factory=dict)
 
 
@@ -70,6 +72,8 @@ class GuildStore:
             scrim_category_id=int(cat) if cat else None,
             match_counters={int(k): int(v) for k, v in data.get("match_counters", {}).items()},
             channel_rank_links={int(k): int(v) for k, v in raw_links.items()},
+            tracker_link_id=data.get("tracker_link_id"),
+            tracker_staff_id=data.get("tracker_staff_id"),
             ping_buttons={int(k): v for k, v in raw_pings.items()},
         )
 
@@ -83,6 +87,8 @@ class GuildStore:
                 "scrim_category_id": cfg.scrim_category_id,
                 "match_counters": {str(k): v for k, v in cfg.match_counters.items()},
                 "channel_rank_links": {str(k): v for k, v in cfg.channel_rank_links.items()},
+                "tracker_link_id": cfg.tracker_link_id,
+                "tracker_staff_id": cfg.tracker_staff_id,
                 "ping_buttons": {str(k): v for k, v in cfg.ping_buttons.items()},
             }
         write_json_atomic(self.path, payload)
@@ -101,7 +107,25 @@ class GuildStore:
     def all_rank_roles(self, guild_id: int) -> dict[str, int]:
         return dict(self._config(guild_id).rank_roles)
 
+    def tracker_channels(self, guild_id: int) -> tuple[int | None, int | None]:
+        cfg = self._config(guild_id)
+        return cfg.tracker_link_id, cfg.tracker_staff_id
+
+    def set_tracker_channels(self, guild_id: int, link: int | None, staff: int | None) -> None:
+        cfg = self._config(guild_id)
+        if (link is None) != (staff is None) or (staff and (link == staff or staff in cfg.scrim_channels)):
+            raise ValueError("Choose separate channels and keep staff review outside enabled queues.")
+        previous = self.tracker_channels(guild_id)
+        cfg.tracker_link_id, cfg.tracker_staff_id = link, staff
+        try:
+            self._save()
+        except OSError:
+            cfg.tracker_link_id, cfg.tracker_staff_id = previous
+            raise
+
     def add_scrim_channel(self, guild_id: int, channel_id: int) -> None:
+        if channel_id == self._config(guild_id).tracker_staff_id:
+            raise ValueError("Choose another channel. This one is reserved for Tracker review.")
         channels = self._config(guild_id).scrim_channels
         if channel_id in channels:
             return

@@ -48,6 +48,26 @@ class ChannelPolicyTests(unittest.IsolatedAsyncioTestCase):
         interaction.response.send_message = AsyncMock()
         return interaction
 
+    async def test_tracker_channels_are_separate_after_restart(self):
+        self.assertTrue(await self.tree.interaction_check(self.action(10, "setup", "trackerchannels", True)))
+        self.assertFalse(await self.tree.interaction_check(self.action(10, "setup", "trackerchannels")))
+        self.store.add_scrim_channel(1, 10)
+        self.store.set_tracker_channels(1, 11, 12)
+        self.client.guild_store = GuildStore(self.store.path)
+        for command, allowed in (("join", 10), ("linktracker", 11), ("verifytracker", 12)):
+            for cid in (10, 11, 12):
+                self.assertEqual(await self.tree.interaction_check(self.action(cid, command)), cid == allowed)
+        self.assertEqual(self.client.guild_store.tracker_channels(2), (None, None))
+        with self.assertRaises(ValueError):
+            self.store.add_scrim_channel(1, 12)
+        with self.assertRaises(ValueError):
+            self.store.set_tracker_channels(1, 11, 10)
+        with patch.object(self.store, "_save", side_effect=OSError), self.assertRaises(OSError):
+            self.store.set_tracker_channels(1, 13, 14)
+        self.assertEqual(self.store.tracker_channels(1), (11, 12))
+        self.client.guild_store.set_tracker_channels(1, None, None)
+        self.assertTrue(await self.tree.interaction_check(self.action(10, "linktracker")))
+
     async def test_only_staff_can_bootstrap_an_unconfigured_channel(self):
         for sub in ("scrimchannel", "queuepanel"):
             self.assertTrue(await self.tree.interaction_check(self.action(10, "setup", sub, True)))

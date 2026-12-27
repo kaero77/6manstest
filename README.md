@@ -170,7 +170,18 @@ Guild config (roles, channels) is stored in `data/guild.json`. Player data in `d
 
 ## Rocket League Tracker
 
-In an enabled channel use `/linktracker` with your Rocket League Tracker profile URL.
+With Manage Server, run `/setup trackerchannels players:#link-tracker staff:#tracker-review`.
+Choose two different permanent text channels. The bot needs View Channel and Send Messages
+in both. Hide the review channel from @everyone and check that only staff roles and the
+bot have access. Do not enable a queue there. Neither channel needs a queue panel.
+
+Once configured, only the player channel accepts submissions. The staff channel receives
+the Discord player, submitted URL and review instructions, including reported name changes.
+Only the server owner or an administrator can use `/verifytracker` there. Use the newest
+submission. A failed alert leaves the link pending and the player can retry. Run
+`/setup trackerchannels` without options to restore the default enabled-channel behavior.
+
+In the submission channel use `/linktracker` with your Rocket League Tracker profile URL.
 Submitting pauses queue access until staff review. You can correct a pending URL by resubmitting.
 The link appears on `/profile` for other players to see. Linking is optional.
 For the public `!rankcheck <URL>` alias, enable Message Content Intent in the Discord

@@ -41,11 +41,21 @@ class ChannelRestrictedCommandTree(app_commands.CommandTree):
                 reason = "Use the queue channel for this command."
             elif data.get("name") == "setup" and not interaction.permissions.manage_guild:
                 reason = "You need Manage Server to configure this bot."
+            elif data.get("name") in {"linktracker", "verifytracker"} and store.tracker_channels(guild.id)[0]:
+                link, staff = store.tracker_channels(guild.id)
+                if data["name"] == "linktracker":
+                    if cid == link:
+                        return True
+                    reason = f"Submit your Tracker in <#{link}>."
+                elif cid == staff:
+                    return True  # The command also checks owner/admin permissions.
+                else:
+                    reason = "Use the private Tracker review channel."
             elif store.is_scrim_channel(guild.id, cid):
                 return True
             elif data.get("name") == "setup" and interaction.type == discord.InteractionType.application_command:
                 options = data.get("options", [])
-                if len(options) == 1 and options[0].get("name") in {"scrimchannel", "queuepanel"}:
+                if len(options) == 1 and options[0].get("name") in {"scrimchannel", "queuepanel", "trackerchannels"}:
                     return True
         if not interaction.response.is_done():
             if interaction.type == discord.InteractionType.autocomplete:

@@ -1747,7 +1747,15 @@ class ScrimCog(commands.Cog):
     def tracker_busy(self, uid: int) -> bool:
         return self.channels.user_in_active_match(uid) or self.channels.user_queued_channel(uid) is not None
 
-    def submit_tracker(self, uid: int, link: str) -> str:
+    @staticmethod
+    def _review_channel_ready(guild, channel) -> bool:
+        if (not isinstance(channel, discord.TextChannel) or channel.guild.id != guild.id
+                or channel.permissions_for(guild.default_role).view_channel):
+            return False
+        perms = channel.permissions_for(guild.me)
+        return perms.view_channel and perms.send_messages
+
+    async def submit_tracker(self, guild, uid: int, link: str, *, renamed=False) -> str:
         if self.tracker_busy(uid):
             return "Leave the queue or finish your match before updating Tracker."
         try:
@@ -1756,18 +1764,40 @@ class ScrimCog(commands.Cog):
             return f"Use /linktracker with your full Rocket League Tracker profile URL. {exc}"
         except OSError:
             return "Could not save your Tracker. Please try again."
+        _, staff_id = self.guild_store.tracker_channels(guild.id)
+        if staff_id:
+            channel = guild.get_channel(staff_id)
+            url = self.store.get(uid).pending_tracker_url
+            title = "Rocket League name change" if renamed else "Tracker submitted"
+            notice = (f"**{title}** | <@{uid}> (`{uid}`)\n<{url}>\n"
+                      "Confirm ownership, current Rocket League name and ranked 2v2 MMR. "
+                      "Use /verifytracker here with the submitted link.")
+            if self._review_channel_ready(guild, channel):
+                try:
+                    sent = await send_to_allowed_channel(
+                        channel, staff_id, notice, allowed_mentions=discord.AllowedMentions.none())
+                    if sent is not None:
+                        return "Tracker saved. Staff have been notified. Queuing is paused until verification."
+                except discord.HTTPException:
+                    logger.exception("Tracker review notification failed in guild %s", guild.id)
+            return ("Tracker saved, but staff could not be notified. Contact an admin or resubmit "
+                    "after staff fix the review channel. Queuing is paused until verification.")
         return ("Queue access paused for staff review. Use /linktracker if your URL changed. "
                 "Ask an admin to check your name and current 2v2 MMR with /verifytracker.")
 
     @commands.command(name="rankcheck")
     async def prefix_rankcheck(self, ctx, *, link: str = ""):
-        if (self.bot.intents.message_content and ctx.guild and isinstance(ctx.channel, discord.TextChannel)
-                and self.guild_store.is_scrim_channel(ctx.guild.id, ctx.channel.id)):
-            await ctx.reply(self.submit_tracker(ctx.author.id, link), mention_author=False)
+        if not self.bot.intents.message_content or not ctx.guild or not isinstance(ctx.channel, discord.TextChannel):
+            return
+        link_id, _ = self.guild_store.tracker_channels(ctx.guild.id)
+        if ctx.channel.id == link_id or (not link_id and self.guild_store.is_scrim_channel(ctx.guild.id, ctx.channel.id)):
+            await ctx.reply(await self.submit_tracker(ctx.guild, ctx.author.id, link), mention_author=False)
 
     @app_commands.command(name="linktracker", description="Submit your RL Tracker for staff review. Pauses queuing until verified.")
     async def linktracker(self, interaction: discord.Interaction, link: str):
-        await interaction.response.send_message(self.submit_tracker(interaction.user.id, link), ephemeral=True)
+        await interaction.response.defer(ephemeral=True)
+        message = await self.submit_tracker(interaction.guild, interaction.user.id, link)
+        await interaction.followup.send(message, ephemeral=True)
 
     @app_commands.command(name="verifytracker", description="Confirm ownership, current RL name and ranked doubles MMR (admin)")
     @app_commands.default_permissions(administrator=True)
@@ -2756,11 +2786,44 @@ class ScrimCog(commands.Cog):
             return False
         try:
             self.guild_store.add_scrim_channel(interaction.guild.id, interaction.channel_id)
+        except ValueError as exc:
+            await interaction.response.send_message(str(exc), ephemeral=True)
+            return
         except OSError:
             logger.exception("Cannot save channel setup")
             await interaction.response.send_message("Could not save channel settings. Try again.", ephemeral=True)
             return False
         return True
+
+    @setup.command(name="trackerchannels", description="Set player and private staff Tracker channels, or omit both to reset")
+    @app_commands.default_permissions(manage_guild=True)
+    async def setup_trackerchannels(self, interaction: discord.Interaction,
+                                    players: discord.TextChannel | None = None,
+                                    staff: discord.TextChannel | None = None):
+        guild = interaction.guild
+        if not interaction.permissions.manage_guild:
+            message = "You need Manage Server."
+        elif (players is None) != (staff is None):
+            message = "Select both channels or omit both to reset."
+        elif staff and (players.guild.id != guild.id or players.id == staff.id
+                        or not self._review_channel_ready(guild, staff)
+                        or not staff.permissions_for(interaction.user).view_channel
+                        or not players.permissions_for(guild.me).view_channel
+                        or not players.permissions_for(guild.me).send_messages
+                        or self.channels.find_match_in_channel(staff.id)
+                        or self.channels.find_match_in_channel(players.id)):
+            message = ("Choose two different permanent channels the bot can see and post in. "
+                       "Hide the staff channel from @everyone and grant yourself access.")
+        else:
+            try:
+                self.guild_store.set_tracker_channels(guild.id, players and players.id, staff and staff.id)
+                message = (f"Submit in {players.mention}. Review and verify in {staff.mention}."
+                           if staff else "Tracker routing reset. Use enabled bot channels again.")
+            except ValueError as exc:
+                message = str(exc)
+            except OSError:
+                message = "Could not save Tracker channels. Previous settings retained."
+        await interaction.response.send_message(message, ephemeral=True)
 
     @setup.command(name="queuepanel", description="Enable this channel and post or refresh its queue panel")
     @app_commands.default_permissions(manage_guild=True)
@@ -2845,6 +2908,9 @@ class ScrimCog(commands.Cog):
                 value="\n".join(f"<#{cid}>" for cid in channels),
                 inline=False,
             )
+        link, staff = self.guild_store.tracker_channels(gid)
+        if link:
+            embed.add_field(name="Tracker", value=f"Submit <#{link}> | Review <#{staff}>", inline=False)
         panels = self.guild_store.all_queue_panels(gid)
         if panels:
             embed.add_field(name="Queue Panels", value="\n".join(f"<#{cid}>" for cid in panels), inline=False)
