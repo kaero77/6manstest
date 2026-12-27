@@ -69,6 +69,8 @@ Player-facing embeds use a shared SSA 6 Mans visual header, section labels, pale
 | `/assignrlcs @player <S/X>` | Assign S or X competitive classification |
 | `/resetrankcheck @player` | Allow re-rank-check |
 | `/granttrial @player` | Grant trial for next rank |
+| `/staffoverview` | Private live queue, active match, recent result, and unresolved-result dashboard (admin) |
+| `/queueanalytics` | Private wait-time and match-start analytics from retained results (admin) |
 | `/setup queuepanel` | Post join/leave button panel |
 | `/setup validate` | Check required bot permissions, role hierarchy, channel, and intents |
 | `/setup scrimcategory` | Category for temporary match channels |

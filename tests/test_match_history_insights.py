@@ -60,6 +60,33 @@ class MatchHistoryInsightTests(unittest.TestCase):
 
         self.assertTrue(all(not rows for rows in insights.values()))
 
+    def test_queue_analytics_uses_recorded_wait_and_utc_match_times(self):
+        with tempfile.TemporaryDirectory() as tempdir:
+            history = MatchHistoryStore(Path(tempdir) / "matches.json")
+            history.add_result(MatchResult(
+                match_id="g1", guild_id=1, channel_id=10, winner_side="orange",
+                orange_score=3, blue_score=0, played_at="2026-12-26T13:15:00+00:00",
+                queue_wait_seconds={"1": 60, "2": 120},
+            ))
+            history.add_result(MatchResult(
+                match_id="g2", guild_id=1, channel_id=10, winner_side="blue",
+                orange_score=1, blue_score=3, played_at="2026-12-27T13:45:00+00:00",
+                queue_wait_seconds={"1": 180},
+            ))
+            history.add_result(MatchResult(
+                match_id="other", guild_id=2, channel_id=20, winner_side="blue",
+                orange_score=1, blue_score=3, played_at="2026-12-27T19:00:00+00:00",
+                queue_wait_seconds={"1": 999},
+            ))
+
+            data = history.queue_analytics(1)
+
+        self.assertEqual(data["retained_matches"], 2)
+        self.assertEqual(data["dated_matches"], 2)
+        self.assertEqual(data["wait_samples"], 3)
+        self.assertEqual(data["average_wait_seconds"], 120)
+        self.assertEqual(data["busiest_hours_utc"], [13])
+
 
 class MatchHistoryCommandTests(unittest.IsolatedAsyncioTestCase):
     async def test_matchhistory_displays_recorded_recap_and_labels_legacy_gaps(self):

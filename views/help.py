@@ -34,7 +34,7 @@ HELP_CONTENT = {
         "🛠️ Staff Setup & Match Help",
         (
             "Set up a panel with `/setup queuepanel`, then run `/setup validate` for permissions and role checks. "
-            "Use `/forceend`, `/fixscrimaccess`, and `/matchaudit` to manage matches."
+            "Use `/staffoverview` and `/queueanalytics` for operational status, plus `/forceend`, `/fixscrimaccess`, and `/matchaudit` to manage matches."
         ),
     ),
 }

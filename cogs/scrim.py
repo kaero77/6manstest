@@ -71,6 +71,7 @@ from views.match_views import (
     LobbyReadyView,
     WinnerVoteView,
 )
+from views.staff_views import StaffOverviewView
 
 if TYPE_CHECKING:
     from queue_manager import QueueManager
@@ -1201,6 +1202,160 @@ class ScrimCog(commands.Cog):
             "\n".join(lines) if lines else "No moderation actions recorded for this match.", ephemeral=True
         )
 
+    def _staff_overview_embed(self, guild: discord.Guild) -> discord.Embed:
+        queue = self.channels.get_queue(self.config.bot_channel_id)
+        now = datetime.now(UTC)
+        queued = queue.list_players()
+        active = [
+            match for match in self.channels.all_active_matches()
+            if match.lobby_channel_id == self.config.bot_channel_id
+        ]
+        embed = discord.Embed(
+            title="Staff Overview",
+            description=f"Live queue and match activity for <#{self.config.bot_channel_id}>.",
+            color=discord.Color.blurple(),
+        )
+        queue_lines = []
+        for index, player in enumerate(queued, start=1):
+            joined_at = player.joined_at
+            if joined_at.tzinfo is None:
+                joined_at = joined_at.replace(tzinfo=UTC)
+            wait = max(0, int((now - joined_at.astimezone(UTC)).total_seconds()))
+            minutes, seconds = divmod(wait, 60)
+            queue_lines.append(
+                f"**#{index}** {player.display_name} · {player.rank.value} · "
+                f"{player.scrim_mmr or 0:,} MMR · {minutes}m {seconds:02d}s"
+            )
+        embed.add_field(
+            name=f"QUEUE · {len(queued)}/{queue.max_size}",
+            value="\n".join(queue_lines) or "No players are waiting.",
+            inline=False,
+        )
+
+        active_lines = [
+            f"`{match.match_id}` · {match.state.value.replace('_', ' ').title()} · "
+            f"{len(match.players)} players · "
+            f"<#{match.text_channel_id}>" if match.text_channel_id else
+            f"`{match.match_id}` · {match.state.value.replace('_', ' ').title()} · {len(match.players)} players"
+            for match in active[:10]
+        ]
+        embed.add_field(
+            name=f"ACTIVE MATCHES · {len(active)}",
+            value="\n".join(active_lines) or "No active matches.",
+            inline=False,
+        )
+
+        recent = [
+            result for result in self.match_history.recent_results(50)
+            if result.get("guild_id") == guild.id
+        ][:5]
+        result_lines = []
+        for result in recent:
+            score = (
+                f" · {result.get('orange_score', 0)}–{result.get('blue_score', 0)}"
+                if result.get("game_winners") else ""
+            )
+            played_at = result.get("played_at")
+            date = ""
+            if played_at:
+                try:
+                    parsed = datetime.fromisoformat(played_at)
+                    if parsed.tzinfo is None:
+                        parsed = parsed.replace(tzinfo=UTC)
+                    date = f" · <t:{int(parsed.timestamp())}:R>"
+                except (TypeError, ValueError, OverflowError):
+                    date = " · date unavailable"
+            result_lines.append(
+                f"`{result.get('match_id', '?')}` · {str(result.get('winner_side', '?')).title()} won"
+                f"{score}{date}"
+            )
+        embed.add_field(
+            name="RECENT RESULTS",
+            value="\n".join(result_lines) or "No saved results for this server.",
+            inline=False,
+        )
+
+        pending = [row for row in self.match_history.pending_results() if row.guild_id == guild.id]
+        attention = [
+            match for match in active
+            if match.state in {MatchState.DISPUTED, MatchState.SAVE_FAILED}
+        ]
+        embed.add_field(
+            name="NEEDS ATTENTION",
+            value=(
+                f"Unresolved result locks: **{len(pending)}**\n"
+                f"Disputed or save-failed matches: **{len(attention)}**"
+            ),
+            inline=True,
+        )
+        apply_branding(embed, "STAFF OPERATIONS")
+        return embed
+
+    @app_commands.command(name="staffoverview", description="View live queue and match operations (admin)")
+    @app_commands.default_permissions(administrator=True)
+    async def staff_overview(self, interaction: discord.Interaction) -> None:
+        if not is_owner_or_admin(interaction):
+            await interaction.response.send_message("Only server admins can view the staff overview.", ephemeral=True)
+            return
+        if interaction.guild is None:
+            await interaction.response.send_message("The staff overview is only available in a server.", ephemeral=True)
+            return
+        await interaction.response.send_message(
+            embed=self._staff_overview_embed(interaction.guild),
+            view=StaffOverviewView(self),
+            ephemeral=True,
+        )
+
+    async def handle_staff_overview_refresh(self, interaction: discord.Interaction) -> None:
+        if not is_owner_or_admin(interaction):
+            await interaction.response.send_message("Only server admins can refresh the staff overview.", ephemeral=True)
+            return
+        if interaction.guild is None:
+            await interaction.response.send_message("The staff overview is only available in a server.", ephemeral=True)
+            return
+        await interaction.response.edit_message(
+            embed=self._staff_overview_embed(interaction.guild),
+            view=StaffOverviewView(self),
+        )
+
+    @app_commands.command(name="queueanalytics", description="Review recorded queue waits and activity (admin)")
+    @app_commands.default_permissions(administrator=True)
+    async def queue_analytics(self, interaction: discord.Interaction) -> None:
+        if not is_owner_or_admin(interaction):
+            await interaction.response.send_message("Only server admins can view queue analytics.", ephemeral=True)
+            return
+        if interaction.guild is None:
+            await interaction.response.send_message("Queue analytics are only available in a server.", ephemeral=True)
+            return
+        data = self.match_history.queue_analytics(interaction.guild.id)
+        avg = data["average_wait_seconds"]
+        if avg is None:
+            average_text = "No recorded wait samples yet."
+        else:
+            minutes, seconds = divmod(round(avg), 60)
+            average_text = f"**{minutes}m {seconds:02d}s** across {data['wait_samples']} player entries"
+        busiest = data["busiest_hours_utc"]
+        if busiest:
+            busiest_text = ", ".join(f"{hour:02d}:00–{hour:02d}:59 UTC" for hour in busiest)
+            busiest_text += f" ({data['hourly_matches'][busiest[0]]} match starts)"
+        else:
+            busiest_text = "Not enough recorded match dates yet."
+        embed = discord.Embed(
+            title="Queue Analytics",
+            description=f"Based on this server’s latest **{data['retained_matches']}** retained results (up to 50).",
+            color=discord.Color.blurple(),
+        )
+        embed.add_field(name="AVERAGE QUEUE WAIT", value=average_text, inline=True)
+        embed.add_field(
+            name="MATCH ACTIVITY",
+            value=f"**{data['retained_matches']}** recorded matches · **{data['dated_matches']}** with dates",
+            inline=True,
+        )
+        embed.add_field(name="BUSIEST MATCH STARTS", value=busiest_text, inline=False)
+        embed.set_footer(text="Times use UTC. Older matches without wait/date fields are excluded from those metrics.")
+        apply_branding(embed, "QUEUE ANALYTICS")
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
     async def handle_dispute(self, interaction, match_id):
         match = self.channels.get_match(match_id)
         if not match or match.state != MatchState.VOTING or interaction.user.id not in match.all_player_ids:
@@ -1317,6 +1472,7 @@ class ScrimCog(commands.Cog):
                     "`/autopromo @player` - manually promote a player\n"
                     "`/clearqueue`, `/forcestart`, `/forceend`, `/revertmatch`, `/matchaudit`, `/fixscrimaccess`\n"
                     "`/setup validate` - check bot permissions, channel, roles, and intents\n"
+                    "`/staffoverview`, `/queueanalytics` - live queue/match status and recorded activity\n"
                     "`/setup queuepanel`, `/setup pingbutton`, `/setup rankrole`, `/setup removerankrole`, `/setup list`"
                 ),
                 inline=False,
