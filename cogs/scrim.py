@@ -34,7 +34,6 @@ from models.ranks import (
     rank_choices,
 )
 from models.seasons import (
-    current_season_key,
     is_season_key,
     season_awards,
     season_standings,
@@ -1647,7 +1646,7 @@ class ScrimCog(commands.Cog):
             value=(
                 "`/rank` or `/profile` - rank, current/peak MMR, record and progression\n"
                 "`/leaderboard` - rank leaderboard; includes seasonal MMR and win-rate sorts\n"
-                "`/season [season]` - seasonal standings and recorded awards\n"
+                "`/season [season]` - active or archived seasonal standings and recorded awards\n"
                 "`/compare`, `/matchhistory`, `/matchups`, `/achievements` - player profile tools\n"
                 "`/matchfeedback` - privately send feedback or report an issue after a match\n"
                 "`/help` - quick start and topic-by-topic guide\n"
@@ -1670,6 +1669,7 @@ class ScrimCog(commands.Cog):
                     "`/setup validate` - check bot permissions, channel, roles, and intents\n"
                     "`/staffoverview`, `/queueanalytics` - live queue/match status and recorded activity\n"
                     "`/feedbackreview`, `/reliability @player` - review player reports and observed lobby events\n"
+                    "`/seasonreset <new season>` - manually archive and reset seasonal stats\n"
                     "`/setup queuepanel`, `/setup pingbutton`, `/setup rankrole`, `/setup removerankrole`, `/setup list`"
                 ),
                 inline=False,
@@ -1759,16 +1759,15 @@ class ScrimCog(commands.Cog):
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     @app_commands.command(name="season", description="Show seasonal standings and recorded awards")
-    @app_commands.describe(season="Optional season key such as 2026-Q4; defaults to the current UTC quarter")
+    @app_commands.describe(season="Optional saved season key; defaults to the currently active season")
     async def season(self, interaction: discord.Interaction, season: str | None = None) -> None:
-        season_key = season or current_season_key()
+        season_key = season or self.store.active_season_key
         if not is_season_key(season_key):
             await interaction.response.send_message(
                 "Use a season key like `2026-Q4`.", ephemeral=True
             )
             return
         try:
-            self.store.archive_elapsed_seasons()
             rows = season_standings(self.store.all_profiles(), season_key)
         except OSError:
             logger.exception("Could not prepare season report for %s", season_key)
@@ -1784,7 +1783,7 @@ class ScrimCog(commands.Cog):
             )
             return
 
-        is_current = season_key == current_season_key()
+        is_current = season_key == self.store.active_season_key
         state = "Season to date" if is_current else "Archived season"
         embed = discord.Embed(
             title=f"Season {season_key} · {state}",
@@ -1820,6 +1819,30 @@ class ScrimCog(commands.Cog):
             embed.add_field(name=label, value=value, inline=True)
         apply_branding(embed, "SEASONAL COMPETITION")
         await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @app_commands.command(name="seasonreset", description="Manually archive the current season and start another (admin)")
+    @app_commands.describe(season_key="New unique season name, for example Season-2 or 2027-Q1")
+    @app_commands.default_permissions(administrator=True)
+    async def seasonreset(self, interaction: discord.Interaction, season_key: str) -> None:
+        if not is_owner_or_admin(interaction):
+            await interaction.response.send_message("Only admins can start a new season.", ephemeral=True)
+            return
+        try:
+            player_count = self.store.start_new_season(season_key)
+        except ValueError as exc:
+            await interaction.response.send_message(str(exc), ephemeral=True)
+            return
+        except OSError:
+            logger.exception("Could not save manual season reset to %s", season_key)
+            await interaction.response.send_message(
+                "The season could not be saved. No reset was confirmed; check bot storage and try again.",
+                ephemeral=True,
+            )
+            return
+        await interaction.response.send_message(
+            f"Season **{self.store.active_season_key}** is now active. Archived the previous totals and reset season stats for {player_count} saved players. Career stats and MMR were preserved.",
+            ephemeral=True,
+        )
 
     @app_commands.command(name="matchhistory", description="Show a player's recent match results")
     async def matchhistory(self, interaction: discord.Interaction, player: discord.Member | None = None) -> None:
@@ -2201,7 +2224,7 @@ class ScrimCog(commands.Cog):
                     previous = max(0, entry.get("pre_mmr", snapshot["scrim_mmr"] + inverse))
                     outcome = "wins" if entry["won"] else "losses"
                     fields = ["games_played", "career_games", outcome, "career_" + outcome]
-                    if snapshot["season_key"] == current_season_key():
+                    if snapshot["season_key"] == self.store.active_season_key:
                         fields.extend(["season_games", "season_" + outcome])
                         snapshot["season_mmr_delta"] += previous - snapshot["scrim_mmr"]
                     for key in fields:

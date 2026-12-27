@@ -47,7 +47,8 @@ Player-facing embeds use a shared SSA 6 Mans visual header, section labels, pale
 | `/rank` | Your rank, scrim MMR, promotion status |
 | `/profile [player]` | Current and peak MMR, career and seasonal stats |
 | `/leaderboard` | Leaderboard for your rank tier |
-| `/season [season]` | Current or archived seasonal standings and recorded awards (five-match minimum) |
+| `/season [season]` | Active or archived seasonal standings and recorded awards (five-match minimum) |
+| `/seasonreset <new season>` | Archive current season and start a manually named season (admin) |
 | `/compare @player` | Compare your profile with another player |
 | `/matchhistory [player]` | Show the player's five latest recorded matches |
 | `/matchups [player]` | Show best teammate/opponent records from saved matches with recorded lineups (three-match minimum) |
@@ -106,7 +107,7 @@ The current implementation fills the queue for a configured channel. It does not
 3. An admin starts the trial with `/granttrial`; three other players in the same rank use `/vote @player` to approve it
 4. RLCS ranks (S/X) are assigned manually by admins via `/assignrlcs`
 
-Player profile data, including peak and career records, is stored in the existing player store. Rank-local record/streak resets remain on rank changes; career totals persist. Seasons use UTC calendar quarters. `/season` shows current standings or archived summaries and award leaders from season stats; standings and awards require five matches. Season history is archived in the existing player JSON store when an elapsed season is next touched or reported. Existing data is kept; seasons before this archive field was introduced cannot be reconstructed. Match history remains in the existing match history store, which retains the latest 50 results. Private match feedback and observed lobby reliability events use additive tables in the existing SQLite QueueManager database; startup creates them without removing or rewriting existing tables.
+Player profile data, including peak and career records, is stored in the existing player store. Rank-local record/streak resets remain on rank changes; career totals persist. Seasons are manually managed: `/seasonreset <new season>` archives the current totals and resets seasonal stats for all saved players while preserving career stats and MMR. Automatic quarter changes do not reset the active season. Season keys can use labels such as `Season-2` or the existing `2027-Q1` format; archived keys cannot be reused. `/season` shows active standings or archived summaries and award leaders from saved season stats; standings and awards require five matches. Existing player JSON data is kept, and the active season key is saved in backward-compatible metadata. Match history remains in the existing match history store, which retains the latest 50 results. Private match feedback and observed lobby reliability events use additive tables in the existing SQLite QueueManager database; startup creates them without removing or rewriting existing tables.
 
 Achievements are derived from player records: first/10/50 wins, 100 career games, a five-win streak, 1800 peak MMR, S/X classification, and 80% success with/against a player across at least five recorded matches with saved lineups.
 

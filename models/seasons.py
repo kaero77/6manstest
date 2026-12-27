@@ -1,4 +1,4 @@
-"""Calendar-quarter season helpers for player statistics."""
+"""Season keys and report helpers for manually managed competition seasons."""
 
 import re
 from datetime import UTC, datetime
@@ -14,9 +14,7 @@ def current_season_key(now: datetime | None = None) -> str:
 
 
 def season_values(profile) -> tuple[int, int, int, int]:
-    """Return (games, wins, losses, MMR delta), zeroing stale seasons."""
-    if profile.season_key != current_season_key():
-        return (0, 0, 0, 0)
+    """Return (games, wins, losses, MMR delta) for the active saved season."""
     return (
         profile.season_games,
         profile.season_wins,
@@ -26,10 +24,10 @@ def season_values(profile) -> tuple[int, int, int, int]:
 
 
 def is_season_key(value: str) -> bool:
-    """Accept only canonical UTC quarter labels such as 2026-Q4."""
-    if not re.fullmatch(r"\d{4}-Q[1-4]", value):
+    """Accept quarter labels or concise manual names such as Season-2."""
+    if not isinstance(value, str) or not re.fullmatch(r"(?:\d{4}-Q[1-4]|[A-Za-z][A-Za-z0-9_-]{0,31})", value):
         return False
-    return 2000 <= int(value[:4]) <= 9999
+    return not value[:4].isdigit() or 2000 <= int(value[:4]) <= 9999
 
 
 def season_standings(profiles, season_key: str, *, min_games: int = 5) -> list[dict]:

@@ -51,7 +51,7 @@ class SeasonReportTests(unittest.TestCase):
         self.assertEqual([row["user_id"] for row in awards["most_improved"]], [1, 2])
         self.assertEqual([row["user_id"] for row in awards["best_win_rate"]], [1, 2])
 
-    def test_archive_elapsed_seasons_persists_without_rewriting_legacy_stats(self):
+    def test_existing_profile_season_key_bootstraps_manual_active_season(self):
         with tempfile.TemporaryDirectory() as tempdir:
             path = Path(tempdir) / "players.json"
             path.write_text(
@@ -60,13 +60,28 @@ class SeasonReportTests(unittest.TestCase):
                 encoding="utf-8",
             )
             store = PlayerStore(path)
-            self.assertTrue(store.archive_elapsed_seasons())
             loaded = PlayerStore(path).get(7)
-            self.assertFalse(PlayerStore(path).archive_elapsed_seasons())
 
-        self.assertEqual(loaded.season_history["2026-Q3"]["wins"], 5)
-        self.assertEqual(loaded.season_history["2026-Q3"]["final_mmr"], 1600)
-        self.assertEqual(loaded.season_games, 0)
+        self.assertEqual(store.active_season_key, "2026-Q3")
+        self.assertEqual(loaded.season_key, "2026-Q3")
+        self.assertEqual(loaded.season_wins, 5)
+        self.assertEqual(loaded.season_games, 8)
+
+    def test_legacy_profiles_from_different_quarters_keep_history_during_upgrade(self):
+        with tempfile.TemporaryDirectory() as tempdir:
+            path = Path(tempdir) / "players.json"
+            path.write_text(
+                '{"7":{"rank":"B","season_key":"2026-Q3","season_games":8,"season_wins":5},'
+                '"8":{"rank":"A","season_key":"2026-Q4","season_games":6,"season_wins":4}}',
+                encoding="utf-8",
+            )
+            store = PlayerStore(path)
+
+        old_profile = store.get(7)
+        self.assertEqual(store.active_season_key, "2026-Q4")
+        self.assertEqual(old_profile.season_key, "2026-Q4")
+        self.assertEqual(old_profile.season_games, 0)
+        self.assertEqual(old_profile.season_history["2026-Q3"]["wins"], 5)
 
 
 class SeasonCommandTests(unittest.IsolatedAsyncioTestCase):

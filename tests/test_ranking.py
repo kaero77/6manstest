@@ -94,20 +94,37 @@ class PlayerProgressionTests(unittest.TestCase):
         self.assertEqual(profile.season_peak_mmr, 1247)
         self.assertEqual(profile.peak_mmr, 1260)
 
-    def test_quarter_change_archives_previous_season_and_survives_reload(self):
+    def test_calendar_quarter_change_does_not_reset_active_season(self):
         self.store.rank_check(51, 1500, Rank.C)
+        original_key = self.store.active_season_key
         self.store.record_game(51, True, mmr_delta=10)
         with patch("models.player_store.current_season_key", return_value="2027-Q1"):
             self.store.record_game(51, False, mmr_delta=10)
         profile = PlayerStore(self.path).get(51)
-        archived = profile.season_history["2026-Q4"]
-        self.assertEqual((archived["games"], archived["wins"], archived["losses"]), (1, 1, 0))
-        self.assertEqual(archived["final_mmr"], 1510)
-        self.assertEqual((profile.season_games, profile.season_wins, profile.season_losses), (1, 0, 1))
-        before = self.store.snapshot(51)
-        self.store.set_mmr(51, 1550)
-        self.store.restore_snapshot(51, before)
-        self.assertEqual(self.store.get(51).season_history["2026-Q4"], archived)
+        self.assertEqual(profile.season_key, self.store.active_season_key)
+        self.assertEqual((profile.season_games, profile.season_wins, profile.season_losses), (2, 1, 1))
+        self.assertNotIn(original_key, profile.season_history)
+
+    def test_manual_season_reset_archives_and_survives_reload(self):
+        self.store.rank_check(52, 1500, Rank.C)
+        original_key = self.store.active_season_key
+        self.store.record_game(52, True, mmr_delta=10)
+        self.assertEqual(self.store.start_new_season("Season-2"), 1)
+        profile = PlayerStore(self.path).get(52)
+        self.assertEqual(profile.season_key, "Season-2")
+        self.assertEqual((profile.season_games, profile.season_wins, profile.season_losses), (0, 0, 0))
+        self.assertEqual(profile.season_history[original_key]["wins"], 1)
+        self.assertEqual(PlayerStore(self.path).active_season_key, "Season-2")
+        self.store.record_game(52, False, mmr_delta=10)
+        profile = PlayerStore(self.path).get(52)
+        self.assertEqual((profile.season_games, profile.season_losses), (1, 1))
+        self.assertEqual((profile.career_games, profile.career_wins, profile.career_losses), (2, 1, 1))
+
+    def test_manual_season_reset_rejects_reused_or_invalid_key(self):
+        with self.assertRaises(ValueError):
+            self.store.start_new_season(self.store.active_season_key)
+        with self.assertRaises(ValueError):
+            self.store.start_new_season("not a valid season")
 
     def test_peak_persists_and_legacy_profiles_migrate(self):
         self.path.write_text(json.dumps({"5": {"rank": "C", "scrim_mmr": 1450, "games_played": 9, "wins": 5, "losses": 4}}), encoding="utf-8")

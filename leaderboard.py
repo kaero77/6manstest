@@ -27,7 +27,8 @@ STAT_LABELS = {
 
 
 async def _leaderboard_file(
-    guild: discord.Guild, profiles: list[PlayerProfile], stat: str = "mmr", page: int = 1
+    guild: discord.Guild, profiles: list[PlayerProfile], stat: str = "mmr", page: int = 1,
+    season_key: str | None = None,
 ) -> discord.File | None:
     """Build the leaderboard image, using Discord avatars when available."""
     from PIL import Image
@@ -54,7 +55,7 @@ async def _leaderboard_file(
         rows.append({
             "user_id": profile.user_id,
             "position": (page - 1) * PER_PAGE + len(rows) + 1,
-            "display_value": _metric_value(profile, stat),
+            "display_value": _metric_value(profile, stat, season_key),
             "metric_label": STAT_LABELS.get(stat, "MMR"),
             "username": member.display_name if member else f"Player {profile.user_id}",
             "rank_label": profile.rank.value if profile.rank else "?",
@@ -74,13 +75,14 @@ def _win_rate(profile: PlayerProfile) -> float:
     return 100 * profile.wins / games if games else 0.0
 
 
-def _season_peak(profile: PlayerProfile) -> int:
-    if profile.season_key != current_season_key():
+def _season_peak(profile: PlayerProfile, season_key: str | None = None) -> int:
+    season_key = season_key or current_season_key()
+    if profile.season_key != season_key:
         return profile.effective_mmr
     return max(profile.season_peak_mmr, profile.effective_mmr)
 
 
-def _metric_value(profile: PlayerProfile, stat: str) -> str:
+def _metric_value(profile: PlayerProfile, stat: str, season_key: str | None = None) -> str:
     if stat == "wins":
         return str(profile.wins)
     if stat == "winrate":
@@ -89,11 +91,12 @@ def _metric_value(profile: PlayerProfile, stat: str) -> str:
         streak = profile.current_streak
         return f"W{streak}" if streak > 0 else f"L{-streak}" if streak < 0 else "0"
     if stat == "peak_mmr":
-        return str(_season_peak(profile))
+        return str(_season_peak(profile, season_key))
     return str(profile.effective_mmr)
 
 
-def _leaderboard_embed(rank_value: str, profiles: list[PlayerProfile], page: int, total_pages: int, stat: str) -> discord.Embed:
+def _leaderboard_embed(rank_value: str, profiles: list[PlayerProfile], page: int, total_pages: int, stat: str,
+                       season_key: str | None = None) -> discord.Embed:
     metric = STAT_LABELS.get(stat, "MMR")
     embed = discord.Embed(
         title=f"Rank {rank_value}  ·  Competitive Ladder",
@@ -101,7 +104,8 @@ def _leaderboard_embed(rank_value: str, profiles: list[PlayerProfile], page: int
         color=COLOR_BLURPLE,
     )
     if stat == "peak_mmr":
-        embed.description += f" · Season {current_season_key()}"
+        active_key = season_key or next((profile.season_key for profile in profiles if profile.season_key), current_season_key())
+        embed.description += f" · Season {active_key}"
     embed.set_image(url="attachment://leaderboard.png")
     apply_branding(embed, "LEADERBOARD", footer_text=f"{FOOTER_TEXT}  ·  Use the menus to change sort or page")
     return embed
@@ -121,7 +125,7 @@ def _save_state(state: dict) -> None:
     STATE_PATH.write_text(json.dumps(state, indent=2), encoding="utf-8")
 
 
-def _sort_key(stat: str):
+def _sort_key(stat: str, season_key: str | None = None):
     def key(p: PlayerProfile):
         if stat == "wins":
             return (-p.wins, -p.effective_mmr, p.user_id)
@@ -130,7 +134,7 @@ def _sort_key(stat: str):
         if stat == "streak":
             return (-p.current_streak, -p.effective_mmr, p.user_id)
         if stat == "peak_mmr":
-            return (-_season_peak(p), -p.effective_mmr, p.user_id)
+            return (-_season_peak(p, season_key), -p.effective_mmr, p.user_id)
         return (-p.effective_mmr, -p.wins, p.user_id)
     return key
 
@@ -251,7 +255,8 @@ class LeaderboardView(ChannelRestrictedViewMixin, discord.ui.View):
             pass
 
     def _sorted_slice(self) -> tuple[list[PlayerProfile], int, int]:
-        profiles = sorted(self._all, key=_sort_key(self.stat))
+        season_key = self.cog.store.active_season_key
+        profiles = sorted(self._all, key=_sort_key(self.stat, season_key))
         total = len(profiles)
         total_pages = max(1, (total + PER_PAGE - 1) // PER_PAGE)
         page = max(1, min(self.page, total_pages))
@@ -274,6 +279,7 @@ class LeaderboardView(ChannelRestrictedViewMixin, discord.ui.View):
             return
 
         page_profiles, page, total_pages = self._sorted_slice()
+        season_key = self.cog.store.active_season_key
         stat_opts = STAT_LABELS
 
         self.stat_select.placeholder = f"Sort by: {stat_opts.get(self.stat, 'MMR')}"
@@ -293,8 +299,8 @@ class LeaderboardView(ChannelRestrictedViewMixin, discord.ui.View):
             for p in page_profiles
         }
         _build_leaderboard_text(page_profiles, _load_state(), member_map, self.stat)
-        embed = _leaderboard_embed(self.rank_value, page_profiles, page, total_pages, self.stat)
-        attachment = await _leaderboard_file(guild, page_profiles, self.stat, page)
+        embed = _leaderboard_embed(self.rank_value, page_profiles, page, total_pages, self.stat, season_key)
+        attachment = await _leaderboard_file(guild, page_profiles, self.stat, page, season_key)
         await interaction.followup.edit_message(interaction.message.id, attachments=[attachment], embed=embed, view=self)
 
 
@@ -320,7 +326,8 @@ class LeaderboardCog(commands.Cog):
 
         rank_value = rank.value if rank else (self.store.get(interaction.user.id).rank.value or "D")
         all_profiles = self.store.players_with_rank(Rank(rank_value))
-        all_profiles.sort(key=_sort_key("mmr"))
+        season_key = self.store.active_season_key
+        all_profiles.sort(key=_sort_key("mmr", season_key))
 
         if not all_profiles:
             embed = discord.Embed(
@@ -341,8 +348,8 @@ class LeaderboardCog(commands.Cog):
             for p in page_profiles
         }
         _build_leaderboard_text(page_profiles, state, member_map)
-        embed = _leaderboard_embed(rank_value, page_profiles, 1, total_pages, "mmr")
-        attachment = await _leaderboard_file(interaction.guild, page_profiles)
+        embed = _leaderboard_embed(rank_value, page_profiles, 1, total_pages, "mmr", season_key)
+        attachment = await _leaderboard_file(interaction.guild, page_profiles, season_key=season_key)
 
         view = LeaderboardView(self, interaction.guild.id, all_profiles, rank_value)
         view.message = await interaction.followup.send(embed=embed, file=attachment, view=view)
