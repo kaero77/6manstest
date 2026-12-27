@@ -839,6 +839,9 @@ class ScrimCog(commands.Cog):
                     trials.append(f"<@{player.user_id}> is eligible to start a Rank {target_rank.value} promotion trial with `/granttrial`.")
 
         # Save to match history
+        for record in player_records:
+            record["post_mmr"] = self.store.get(record["user_id"]).effective_mmr
+            record["delta"] = abs(record["post_mmr"] - record["pre_mmr"])
         self.match_history.add_result(MatchResult(
             match_id=match.match_id,
             guild_id=guild.id,
@@ -849,6 +852,20 @@ class ScrimCog(commands.Cog):
             players=player_records,
             game_winners=[side.value for side in match.game_winners],
             forced=forced,
+            played_at=match.created_at.isoformat(),
+            orange_team=[player.user_id for player in match.team_orange],
+            blue_team=[player.user_id for player in match.team_blue],
+            queue_wait_seconds={
+                player.user_id: max(
+                    0,
+                    int((match.created_at - (
+                        player.joined_at.replace(tzinfo=UTC)
+                        if player.joined_at.tzinfo is None
+                        else player.joined_at.astimezone(UTC)
+                    )).total_seconds()),
+                )
+                for player in match.players
+            },
         ))
 
         return pre_mmr, promotions, demotions, trials, promoted_ids | demoted_ids
@@ -1204,7 +1221,13 @@ class ScrimCog(commands.Cog):
                 f"Staff review requested for match {match_id} in <#{match.text_channel_id}>.",
             )
 
-    async def handle_winner_vote(self, interaction: discord.Interaction, match_id: str, side: TeamSide) -> None:
+    async def handle_winner_vote(
+        self,
+        interaction: discord.Interaction,
+        match_id: str,
+        side: TeamSide,
+        game_number: int | None = None,
+    ) -> None:
         match = self.channels.get_match(match_id)
         if match is None or match.state != MatchState.VOTING:
             await interaction.response.send_message("Voting is not active for this match.", ephemeral=True)
@@ -1219,16 +1242,39 @@ class ScrimCog(commands.Cog):
             if match.state != MatchState.VOTING:
                 await interaction.response.send_message("Voting is not active for this match.", ephemeral=True)
                 return
+            game_number = game_number or match.current_game_number
+            if game_number != match.current_game_number:
+                await interaction.response.send_message("That game vote has expired. Use the current vote below.", ephemeral=True)
+                return
             match.winner_votes[interaction.user.id] = side
             required = self._votes_required(match)
             count = match.orange_vote_count() if side == TeamSide.ORANGE else match.blue_vote_count()
-            winner = side if count >= required else None
+            game_winner = side if count >= required else None
+            winner = None
+            next_view = WinnerVoteView(self, match_id, match.current_game_number)
+            if game_winner is not None:
+                winner = match.record_game_winner(game_winner)
+                next_view = None if winner is not None else WinnerVoteView(
+                    self, match_id, match.current_game_number
+                )
             if winner is not None:
                 match.state = MatchState.FINALIZING
             embed = winner_vote_embed(match, required)
+        if game_winner is None:
+            await interaction.response.edit_message(embed=embed, view=next_view)
+            await interaction.followup.send(
+                f"Vote set to {side.value.title()} for game {game_number}. You can change it until confirmed.",
+                ephemeral=True,
+            )
+            return
+
         if winner is None:
-            await interaction.response.edit_message(embed=embed, view=WinnerVoteView(self, match_id))
-            await interaction.followup.send(f"Vote set to {side.value.title()}. You can change it until the result is confirmed.", ephemeral=True)
+            await interaction.response.edit_message(embed=embed, view=next_view)
+            await interaction.followup.send(
+                f"Game {game_number} confirmed: {side.value.title()}. "
+                f"Series score is {match.orange_score}–{match.blue_score}; vote for game {match.current_game_number}.",
+                ephemeral=True,
+            )
             return
 
         try:
@@ -1245,7 +1291,7 @@ class ScrimCog(commands.Cog):
             value=(
                 "`/rank` or `/profile` - rank, current/peak MMR, record and progression\n"
                 "`/leaderboard` - rank leaderboard; includes seasonal MMR and win-rate sorts\n"
-                "`/compare`, `/matchhistory`, `/achievements` - player profile tools\n"
+                "`/compare`, `/matchhistory`, `/matchups`, `/achievements` - player profile tools\n"
                 "`/help` - quick start and topic-by-topic guide\n"
                 "`/vote @player` - vote on an active promotion trial\n"
                 "`/join` / `/leave` - queue controls\n"
@@ -1357,23 +1403,79 @@ class ScrimCog(commands.Cog):
         if not results:
             await interaction.response.send_message(f"No recent match history found for {target.mention}.", ephemeral=True)
             return
-        lines = []
-        for result in results:
-            entry = next(p for p in result.get("players", []) if int(p.get("user_id", -1)) == target.id)
-            outcome = "W" if entry.get("won") else "L"
-            delta = int(entry.get("delta", 0)) * (1 if entry.get("won") else -1)
-            orange, blue = result.get("orange_score", 0), result.get("blue_score", 0)
-            score = f" ({orange}\u2013{blue})" if orange or blue else ""
-            lines.append(
-                f"`{result.get('match_id', '?')}` · {outcome} · {delta:+d} MMR · "
-                f"{result.get('winner_side', '?').title()} won{score}"
-            )
         embed = discord.Embed(
             title=f"Recent Matches  ·  {target.display_name}",
-            description="\n".join(lines),
+            description="Latest recorded results. Older records may not include dates, lineups, or game scores.",
             color=discord.Color.blurple(),
         )
+        for result in results:
+            entry = next((
+                p for p in result.get("players", []) if int(p.get("user_id", -1)) == target.id
+            ), None)
+            if entry is None:
+                continue
+            outcome = "W" if entry.get("won") else "L"
+            pre_mmr = int(entry.get("pre_mmr", 0))
+            legacy_delta = int(entry.get("delta", 0)) * (1 if entry.get("won") else -1)
+            post_mmr = int(entry.get("post_mmr", pre_mmr + legacy_delta))
+            delta = post_mmr - pre_mmr
+            played_at = result.get("played_at")
+            if played_at:
+                try:
+                    played = datetime.fromisoformat(played_at)
+                    if played.tzinfo is None:
+                        played = played.replace(tzinfo=UTC)
+                    date_text = f"<t:{int(played.timestamp())}:D>"
+                except (TypeError, ValueError, OverflowError):
+                    date_text = "Date unavailable"
+            else:
+                date_text = "Date not recorded"
+            orange = " ".join(f"<@{int(uid)}>" for uid in result.get("orange_team", []))
+            blue = " ".join(f"<@{int(uid)}>" for uid in result.get("blue_team", []))
+            if orange and blue:
+                lineups = f"**Orange:** {orange}\n**Blue:** {blue}"
+            else:
+                lineups = "Team lineups were not recorded for this match."
+            score = (
+                f"{int(result.get('orange_score', 0))}–{int(result.get('blue_score', 0))}"
+                if result.get("game_winners") else "Not recorded"
+            )
+            embed.add_field(
+                name=f"{date_text} · {outcome} · {result.get('winner_side', '?').title()} won",
+                value=(
+                    f"Match `{result.get('match_id', '?')}` · Series **{score}**\n"
+                    f"MMR **{pre_mmr:,} → {post_mmr:,}** ({delta:+,})\n{lineups}"
+                ),
+                inline=False,
+            )
         apply_branding(embed, "MATCH HISTORY")
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @app_commands.command(name="matchups", description="See recorded teammate and opponent results")
+    async def matchups(self, interaction: discord.Interaction, player: discord.Member | None = None) -> None:
+        target = player or interaction.user
+        insights = self.match_history.player_pair_insights(target.id, min_games=3)
+
+        def rows(key: str) -> str:
+            entries = insights[key]
+            if not entries:
+                return "Not enough recorded games (3 minimum)."
+            return "\n".join(
+                f"<@{entry['user_id']}> · {entry['games']} games · "
+                f"{entry['wins']}W–{entry['losses']}L · {entry['win_rate']:.1f}%"
+                for entry in entries
+            )
+
+        embed = discord.Embed(
+            title=f"Matchup Insights · {target.display_name}",
+            description="Based only on saved match results with recorded team lineups; ties are shown together.",
+            color=discord.Color.blurple(),
+        )
+        embed.add_field(name="MOST WINS WITH", value=rows("wins_with"), inline=True)
+        embed.add_field(name="MOST LOSSES WITH", value=rows("losses_with"), inline=True)
+        embed.add_field(name="MOST WINS AGAINST", value=rows("wins_against"), inline=True)
+        embed.add_field(name="MOST LOSSES AGAINST", value=rows("losses_against"), inline=True)
+        apply_branding(embed, "MATCHUP INSIGHTS")
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     @app_commands.command(name="achievements", description="Show a player's unlocked achievements")

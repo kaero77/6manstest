@@ -261,12 +261,17 @@ class DraftPlayerButton(discord.ui.Button):
 # ── Winner Vote View ────────────────────────────────────────────────
 
 class WinnerVoteView(MatchView):
-    def __init__(self, cog: "ScrimCog", match_id: str) -> None:
+    def __init__(self, cog: "ScrimCog", match_id: str, game_number: int = 1) -> None:
         super().__init__(timeout=None)
         self.cog = cog
         self.match_id = match_id
+        self.game_number = game_number
         for button, action in zip(self.children, ("dispute", "orange", "blue"), strict=True):
-            button.custom_id = f"match:{match_id}:{action}"
+            button.custom_id = (
+                f"match:{match_id}:dispute"
+                if action == "dispute"
+                else f"match:{match_id}:game:{game_number}:{action}"
+            )
 
     @discord.ui.button(label="Dispute result", style=discord.ButtonStyle.secondary)
     async def dispute(self, interaction, button):
@@ -274,11 +279,11 @@ class WinnerVoteView(MatchView):
 
     @discord.ui.button(label="🟧 Vote Orange", style=discord.ButtonStyle.success)
     async def orange_won(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        await self.cog.handle_winner_vote(interaction, self.match_id, TeamSide.ORANGE)
+        await self.cog.handle_winner_vote(interaction, self.match_id, TeamSide.ORANGE, self.game_number)
 
     @discord.ui.button(label="🟦 Vote Blue", style=discord.ButtonStyle.danger)
     async def blue_won(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        await self.cog.handle_winner_vote(interaction, self.match_id, TeamSide.BLUE)
+        await self.cog.handle_winner_vote(interaction, self.match_id, TeamSide.BLUE, self.game_number)
 
 
 # ── Persistent View Registration ─────────────────────────────────────

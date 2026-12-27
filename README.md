@@ -32,8 +32,8 @@ Player-facing embeds use a shared SSA 6 Mans visual header, section labels, pale
 2. The bot links a private match room in the queue. Players and staff can see the room. The lobby card updates as players join or leave lobby voice and shows a Discord countdown to timeout.
 3. Players have 60 seconds to choose a method. A majority ends the vote early. Without one, teams are randomized. Players vote for **Balanced**, **Team Captains**, **Randomise**, or **Choose Teams**. Balanced mode minimizes team MMR difference among valid splits; it does not promise a maximum gap. Draft and self-pick modes are not MMR-balanced.
 4. The bot creates temporary orange and blue voice channels.
-5. After the series, players vote for the overall winner in the private room. Each player has one ballot and can change it until the result is confirmed. Four of six players must agree.
-6. The bot posts the series winner in the queue channel and applies MMR once. MMR changes by **7–13** based on team-average MMR difference.
+5. After each game, players vote for that game's winner in the private room. Each player has one ballot and can change it until the game is confirmed. Four of six players must agree; the first team to three confirmed wins takes the best-of-five series.
+6. The bot posts the series winner and recorded score in the queue channel and applies MMR once, after the series is confirmed. MMR changes by **7–13** based on team-average MMR difference.
 7. Temporary text and voice channels are deleted during normal completion and cancellation. If the process restarts mid-match, the bot cancels the match and retries cleanup for tracked channels; the series does not resume.
 
 ## Commands
@@ -49,6 +49,7 @@ Player-facing embeds use a shared SSA 6 Mans visual header, section labels, pale
 | `/leaderboard` | Leaderboard for your rank tier |
 | `/compare @player` | Compare your profile with another player |
 | `/matchhistory [player]` | Show the player's five latest recorded matches |
+| `/matchups [player]` | Show best teammate/opponent records from saved matches with recorded lineups (three-match minimum) |
 | `/achievements [player]` | Show unlocked profile achievements |
 | `/vote @player` | Vote on a promotion trial (three same-rank votes pass) |
 | `/join` / `/leave` / `/queue` | Queue commands (buttons preferred) |

@@ -21,6 +21,10 @@ class MatchResult:
     players: list[dict] = field(default_factory=list)
     game_winners: list[str] = field(default_factory=list)
     forced: bool = False
+    played_at: str | None = None
+    orange_team: list[int] = field(default_factory=list)
+    blue_team: list[int] = field(default_factory=list)
+    queue_wait_seconds: dict[int, int] = field(default_factory=dict)
     # players: [{"user_id": int, "pre_mmr": int, "delta": int, "won": bool}]
 
 
@@ -144,6 +148,50 @@ class MatchHistoryStore:
             if any(int(player.get("user_id", -1)) == user_id for player in result.get("players", []))
         ]
         return matches[:limit]
+
+    def player_pair_insights(self, user_id: int, *, min_games: int = 3) -> dict[str, list[dict]]:
+        """Return teammate/opponent counts using only results with recorded lineups."""
+        teammate_stats: dict[int, dict[str, int]] = {}
+        opponent_stats: dict[int, dict[str, int]] = {}
+        for result in self._results:
+            orange = {int(uid) for uid in result.get("orange_team", [])}
+            blue = {int(uid) for uid in result.get("blue_team", [])}
+            if not orange or not blue or orange & blue or user_id not in orange | blue:
+                continue
+            target_side = "orange" if user_id in orange else "blue"
+            won = str(result.get("winner_side", "")).lower() == target_side
+            teammates = (orange if target_side == "orange" else blue) - {user_id}
+            opponents = blue if target_side == "orange" else orange
+            for peers, stats_by_user in ((teammates, teammate_stats), (opponents, opponent_stats)):
+                for peer_id in peers:
+                    stats = stats_by_user.setdefault(peer_id, {"games": 0, "wins": 0, "losses": 0})
+                    stats["games"] += 1
+                    stats["wins" if won else "losses"] += 1
+
+        def eligible(stats_by_user: dict[int, dict[str, int]]) -> list[dict]:
+            return [
+                {"user_id": peer_id, **stats, "win_rate": stats["wins"] / stats["games"] * 100}
+                for peer_id, stats in stats_by_user.items()
+                if stats["games"] >= min_games
+            ]
+
+        teammates = eligible(teammate_stats)
+        opponents = eligible(opponent_stats)
+
+        def leaders(rows: list[dict], field: str) -> list[dict]:
+            if not rows:
+                return []
+            highest = max(row[field] for row in rows)
+            if highest == 0:
+                return []
+            return sorted((row for row in rows if row[field] == highest), key=lambda row: row["user_id"])
+
+        return {
+            "wins_with": leaders(teammates, "wins"),
+            "losses_with": leaders(teammates, "losses"),
+            "wins_against": leaders(opponents, "wins"),
+            "losses_against": leaders(opponents, "losses"),
+        }
 
     def has_later_player_results(self, match_id: str) -> bool:
         index = next((i for i, result in enumerate(self._results) if result.get("match_id") == match_id), None)
