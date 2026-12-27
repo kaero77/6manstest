@@ -168,6 +168,24 @@ See [DEPLOYMENT.md](DEPLOYMENT.md) for hosting expectations and backup/restore c
 
 Guild config (roles, channels) is stored in `data/guild.json`. Player data in `data/players.json`.
 
+## Staff access
+
+An administrator or owner can run `/setup staffrole role:@Staff` with a dedicated
+Discord role. Assign that role to trusted moderators in Discord. It cannot be a
+bot-managed role, @everyone, or a role automatically assigned by the rank system.
+
+- Read, see history and send messages in enabled queue channels and the Tracker review channel.
+- View and join 6 Mans lobby and team voice channels, including new ones.
+- Verify other players using the review button or `/verifytracker`. Enter current ranked
+  2v2 MMR manually after checking ownership, name and the rating history for boosting.
+
+This grants no server administration, member movement or general role management.
+The bot needs Manage Roles and permission to edit the target channel overwrites.
+Individual member denials can still block access. Use `/setup list` to see the role.
+Repeat the command to retry failed permission changes or replace the role.
+Use `/setup staffrole clear:True` to stop delegation and restore the permission bits
+the bot changed. If Discord rejects cleanup, fix permissions and retry clearing.
+
 ## Rocket League Tracker
 
 With Manage Server, run `/setup trackerchannels players:#link-tracker staff:#tracker-review`.
@@ -177,7 +195,7 @@ bot have access. Do not enable a queue there. Neither channel needs a queue pane
 
 Once configured, only the player channel accepts submissions. The staff channel receives
 the Discord player, submitted URL and review instructions, including reported name changes.
-Only the server owner or an administrator can use `/verifytracker` there. Use the newest
+The owner, administrators and designated staff can use `/verifytracker` there. Use the newest
 submission. A failed alert leaves the link pending and the player can retry. Run
 `/setup trackerchannels` without options to restore the default enabled-channel behavior.
 
@@ -187,7 +205,7 @@ The link appears on `/profile` for other players to see. Linking is optional.
 For the public `!rankcheck <URL>` alias, enable Message Content Intent in the Discord
 developer portal, set `ENABLE_PREFIX_RANKCHECK=1` in .env and restart.
 
-An admin other than the player clicks **Open Tracker**, checks ownership and the
+A reviewer other than the player clicks **Open Tracker**, checks ownership and the
 current Rocket League name, then clicks **Review & approve**. Confirm or correct
 the name and enter the current ranked 2v2 MMR. Epic profile URLs suggest a name,
 which staff must check. Submitting approves the player. Only the newest request
