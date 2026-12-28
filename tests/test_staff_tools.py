@@ -112,6 +112,20 @@ class StaffToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(allowed)
         self.assertIn("Only the admin", intruder.response.send_message.await_args.args[0])
 
+    async def test_remove_rank_targets_only_the_selected_rank_role(self):
+        role = MagicMock(spec=discord.Role, id=10)
+        self.member.roles = [role]
+        self.member.remove_roles = AsyncMock()
+        self.guild.get_role.return_value = role
+        self.cog.guild_store = MagicMock()
+        self.cog.guild_store.get_rank_role.return_value = 10
+        self.cog.store = MagicMock()
+        self.cog.store.get_rank.return_value = Rank.A
+        await ScrimCog.remove_rank.callback(self.cog, self.interaction, self.member, MagicMock(value="D"))
+        self.member.remove_roles.assert_awaited_once_with(role, reason="Rank D removed by staff")
+        self.cog.store.set_rank.assert_not_called()
+        self.assertIn("Other rank roles", self.interaction.response.send_message.await_args.args[0])
+
 
 if __name__ == "__main__":
     unittest.main()

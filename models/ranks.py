@@ -2,7 +2,7 @@ from enum import Enum
 
 
 class Rank(str, Enum):
-    E = "E"
+    UNIVERSAL = "UNIVERSAL"
     D = "D"
     C = "C"
     B = "B"
@@ -12,7 +12,7 @@ class Rank(str, Enum):
 
 
 RANK_MMR: dict[Rank, int] = {
-    Rank.E: 1000,
+    Rank.UNIVERSAL: 0,
     Rank.D: 1100,
     Rank.C: 1300,
     Rank.B: 1550,
@@ -21,7 +21,7 @@ RANK_MMR: dict[Rank, int] = {
     Rank.S: 2000,
 }
 
-PROMOTION_ORDER: list[Rank] = [Rank.E, Rank.D, Rank.C, Rank.B, Rank.A]
+PROMOTION_ORDER: list[Rank] = [Rank.D, Rank.C, Rank.B, Rank.A]
 
 AUTO_PROMO_MMR = 150
 AUTO_DEMOTE_MMR = 150
@@ -35,7 +35,7 @@ RANK_RULES_TEXT = """**6 MANS RANKS**
 **1550-1749** - @Rank B
 **1300-1549** - @Rank C
 **1100-1299** - @Rank D
-**Below 1100** - @Rank E
+**Universal queue** - open to players of every rank; queue MMR starts at **0** and can go negative.
 
 **RLCS CLASSIFICATIONS**
 
@@ -80,7 +80,7 @@ def mmr_to_rank(mmr: int) -> Rank:
         return Rank.C
     if mmr >= RANK_MMR[Rank.D]:
         return Rank.D
-    return Rank.E
+    return Rank.UNIVERSAL
 
 
 def next_rank(rank: Rank) -> Rank | None:
@@ -112,5 +112,11 @@ def auto_demote_threshold(rank: Rank) -> int:
 
 
 def rank_choices() -> list[tuple[str, str]]:
-    return [(r.value, r.value) for r in PROMOTION_ORDER]
+    return [(rank.value.title(), rank.value) for rank in
+            (Rank.UNIVERSAL, Rank.D, Rank.C, Rank.B, Rank.A)]
 
+
+def queue_rank_choices() -> list[tuple[str, str]]:
+    """Ranks that can have a dedicated queue and MMR leaderboard."""
+    return [(rank.value.title(), rank.value) for rank in
+            (Rank.UNIVERSAL, Rank.D, Rank.C, Rank.B, Rank.A, Rank.X, Rank.S)]

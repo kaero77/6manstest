@@ -2,9 +2,12 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
+from cogs.scrim import ScrimCog
 from models.achievements import unlocked_achievements
+from models.guild_store import GuildStore
 from models.match_history import MatchHistoryStore, MatchResult
 from models.mmr import calculate_mmr_delta, team_average_mmr
 from models.player_store import PlayerProfile, PlayerStore
@@ -20,7 +23,9 @@ from models.ranks import (
 class RankCalculationTests(unittest.TestCase):
     def test_rank_boundaries(self):
         boundaries = (
-            (1099, Rank.E),
+            (0, Rank.UNIVERSAL),
+            (-1, Rank.UNIVERSAL),
+            (1099, Rank.UNIVERSAL),
             (1100, Rank.D),
             (1299, Rank.D),
             (1300, Rank.C),
@@ -68,7 +73,7 @@ class RankCalculationTests(unittest.TestCase):
         self.assertEqual(team_average_mmr([1, 2, 3], {1: 900, 2: 1000, 3: 1100}), 1000)
 
     def test_existing_promotion_thresholds(self):
-        self.assertEqual(auto_promo_threshold(Rank.E), 1150)
+        self.assertEqual(auto_promo_threshold(Rank.D), 1250)
         self.assertEqual(auto_demote_threshold(Rank.D), 950)
 
 
@@ -95,6 +100,52 @@ class PlayerProgressionTests(unittest.TestCase):
         self.store.restore_snapshot(900, snapshot)
         self.assertEqual(self.store.get(900).mmr_for_rank(Rank.B), 1560)
         self.assertEqual(self.store.get(900).mmr_for_rank(Rank.A), start_a)
+
+    def test_universal_queue_mmr_is_separate_and_can_go_negative(self):
+        self.store.rank_check(901, 1760, Rank.A)
+        profile = self.store.get(901)
+        self.assertEqual(profile.mmr_for_rank(Rank.UNIVERSAL), 0)
+        self.store.record_game(901, False, mmr_delta=13, queue_rank=Rank.UNIVERSAL)
+        self.assertEqual(profile.mmr_for_rank(Rank.UNIVERSAL), -13)
+        self.assertEqual(profile.mmr_for_rank(Rank.A), 1760)
+        self.assertEqual(self.store.players_with_rank(Rank.UNIVERSAL)[0].effective_mmr, -13)
+
+    def test_legacy_e_profiles_migrate_to_universal_without_importing_old_mmr(self):
+        self.path.write_text(json.dumps({"_meta": {"active_season_key": "Season-2"}, "902": {
+            "rank": "E", "scrim_mmr": 1080, "checked_mmr": 1080, "peak_mmr": 1090,
+            "season_peak_mmr": 1085, "season_mmr_delta": 80,
+            "mmr_by_rank": {"E": 1080}, "games_played": 5, "wins": 2, "losses": 3,
+        }}), encoding="utf-8")
+        profile = PlayerStore(self.path).get(902)
+        self.assertEqual(profile.rank, Rank.UNIVERSAL)
+        self.assertEqual(profile.mmr_for_rank(Rank.UNIVERSAL), 0)
+        self.assertEqual(profile.retired_rank_mmr["E"], 1080)
+        self.assertEqual(profile.retired_rank_mmr["E_peak_mmr"], 1090)
+        self.assertEqual(profile.peak_mmr, 0)
+        self.assertEqual(profile.season_peak_mmr, 0)
+        self.assertEqual(profile.season_mmr_delta, 0)
+        self.assertEqual((profile.games_played, profile.wins, profile.losses), (5, 2, 3))
+
+    def test_any_rank_can_join_universal_with_independent_rating(self):
+        self.store.rank_check(903, 1760, Rank.A)
+        cog = object.__new__(ScrimCog)
+        cog.store = self.store
+        player = cog._make_queued_player(SimpleNamespace(id=903, display_name="A player"), Rank.UNIVERSAL)
+        self.assertEqual(player.rank, Rank.UNIVERSAL)
+        self.assertEqual(player.mmr, 0)
+        self.assertEqual(self.store.get(903).mmr_for_rank(Rank.A), 1760)
+        unranked = cog._make_queued_player(SimpleNamespace(id=904, display_name="New player"), Rank.UNIVERSAL)
+        self.assertIsNotNone(unranked)
+        self.assertEqual(unranked.mmr, 0)
+
+    def test_legacy_e_role_mapping_migrates_to_universal(self):
+        path = Path(self.tempdir.name) / "guilds.json"
+        path.write_text(json.dumps({"1": {"rank_roles": {"E": 99}, "channel_rank_links": {"10": 99}}}),
+                        encoding="utf-8")
+        guild_store = GuildStore(path)
+        self.assertEqual(guild_store.get_rank_role(1, Rank.UNIVERSAL), 99)
+        self.assertNotIn("E", guild_store.all_rank_roles(1))
+        self.assertEqual(guild_store.get_channel_rank_link(1, 10), 99)
 
     def test_record_game_tracks_peak_career_and_season(self):
         self.store.rank_check(1, 1200, Rank.D)
@@ -163,12 +214,13 @@ class PlayerProgressionTests(unittest.TestCase):
         self.assertEqual(reloaded.peak_mmr, 1450)
 
     def test_auto_promotion_and_demotion_keep_mmr_rules(self):
-        self.store.rank_check(10, 1150, Rank.E)
-        self.assertEqual(self.store.try_auto_promote(10), Rank.D)
-        self.assertEqual(self.store.get(10).effective_mmr, 1100)
-        self.store.set_mmr(10, 950)
-        self.assertEqual(self.store.try_auto_demote(10), Rank.E)
-        self.assertEqual(self.store.get(10).effective_mmr, 1150)
+        self.store.rank_check(10, 1450, Rank.C)
+        self.assertEqual(self.store.try_auto_promote(10), Rank.B)
+        self.assertEqual(self.store.get(10).effective_mmr, 1550)
+        self.store.set_mmr(10, 1150)
+        self.assertEqual(self.store.try_auto_demote(10), Rank.C)
+        self.assertEqual(self.store.get(10).effective_mmr, 1450)
+        self.assertEqual(self.store.get(10).mmr_for_rank(Rank.B), 1150)
 
     def test_rlcs_classification_does_not_change_mmr_ladder(self):
         self.store.set_rank(12, Rank.D)
@@ -252,9 +304,9 @@ class PlayerProgressionTests(unittest.TestCase):
         self.assertEqual(restarted.best_win_streak, 5)
 
     def test_promotion_floor_adjustment_counts_in_season_mmr(self):
-        self.store.rank_check(24, 1150, Rank.E)
-        self.assertEqual(self.store.try_auto_promote(24), Rank.D)
-        self.assertEqual(self.store.get(24).season_mmr_delta, -50)
+        self.store.rank_check(24, 1450, Rank.C)
+        self.assertEqual(self.store.try_auto_promote(24), Rank.B)
+        self.assertEqual(self.store.get(24).season_mmr_delta, 100)
 
     def test_staff_promotion_floor_adjustment_counts_in_season_mmr(self):
         self.store.rank_check(25, 1250, Rank.D)

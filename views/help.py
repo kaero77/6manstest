@@ -27,7 +27,7 @@ HELP_CONTENT = {
     "rank": (
         "📈 Ranks & Player Stats",
         (
-            "E–A follow MMR; staff assign S and X. Use `/profile`, `/leaderboard`, `/season`, `/matchhistory`, `/matchups`, `/compare`, or `/achievements` for stats. "
+            "Universal is open to all ranks and has its own MMR from 0 (it can go negative). D–A follow their MMR; staff assign S and X. Use `/profile`, `/leaderboard`, `/season`, `/matchhistory`, `/matchups`, `/compare`, or `/achievements` for stats. "
             "After a match, `/matchfeedback` privately sends feedback or an issue report to staff. "
             "MMR changes only after a confirmed result. See `/rules` for rank details."
         ),

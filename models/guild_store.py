@@ -63,8 +63,12 @@ class GuildStore:
         cat = data.get("scrim_category_id")
         raw_links = data.get("channel_rank_links", {})
         raw_pings = data.get("ping_buttons", {})
+        raw_rank_roles = {str(k): int(v) for k, v in data.get("rank_roles", {}).items()}
+        if "E" in raw_rank_roles:
+            raw_rank_roles.setdefault(Rank.UNIVERSAL.value, raw_rank_roles["E"])
+            raw_rank_roles.pop("E", None)
         return GuildConfig(
-            rank_roles={k: int(v) for k, v in data.get("rank_roles", {}).items()},
+            rank_roles=raw_rank_roles,
             scrim_channels={int(c) for c in data.get("scrim_channels", [])},
             queue_panels={int(k): int(v) for k, v in data.get("queue_panels", {}).items()},
             scrim_category_id=int(cat) if cat else None,

@@ -10,7 +10,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from models.player_store import PlayerProfile
-from models.ranks import Rank
+from models.ranks import Rank, queue_rank_choices
 from models.seasons import current_season_key
 from services.channel_policy import ChannelRestrictedViewMixin
 from services.embeds import COLOR_BLURPLE, FOOTER_TEXT, apply_branding
@@ -314,7 +314,7 @@ class LeaderboardCog(commands.Cog):
     @app_commands.command(name="leaderboard", description="Open the interactive leaderboard")
     @app_commands.describe(rank="Filter by rank (optional)")
     @app_commands.choices(rank=[
-        app_commands.Choice(name=r.value, value=r.value) for r in [Rank.E, Rank.D, Rank.C, Rank.B, Rank.A, Rank.S, Rank.X]
+        app_commands.Choice(name=label, value=value) for label, value in queue_rank_choices()
     ])
     async def leaderboard(
         self, interaction: discord.Interaction,
@@ -325,7 +325,7 @@ class LeaderboardCog(commands.Cog):
 
         await interaction.response.defer()
 
-        rank_value = rank.value if rank else (self.store.get(interaction.user.id).rank.value or "D")
+        rank_value = rank.value if rank else (self.store.get(interaction.user.id).rank.value or Rank.UNIVERSAL.value)
         all_profiles = self.store.players_with_rank(Rank(rank_value))
         season_key = self.store.active_season_key
         all_profiles.sort(key=_sort_key("mmr", season_key))

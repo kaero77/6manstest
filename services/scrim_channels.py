@@ -239,5 +239,6 @@ def format_team_list(team: list[QueuedPlayer], label: str) -> str:
     lines = [f"**{label}**"]
     for player in team:
         lines.append(f"* <@{player.user_id}> - {player.mmr} MMR (Rank {player.rank.value})")
-    lines.append(f"*Total: {sum(player.mmr for player in team)} MMR*")
+    average_mmr = round(sum(player.mmr for player in team) / len(team)) if team else 0
+    lines.append(f"*Average: {average_mmr:,} MMR*")
     return "\n".join(lines)

@@ -28,7 +28,7 @@ def check_promotion_status(store: PlayerStore, profile: PlayerProfile) -> Promot
         return PromotionStatus(False, "No rank assigned.")
 
     if profile.rank in {Rank.S, Rank.X}:
-        return PromotionStatus(False, f"Rank {profile.rank.value} is an RLCS classification assigned by staff and does not use A–E progression.")
+        return PromotionStatus(False, f"Rank {profile.rank.value} is an RLCS classification assigned by staff and does not use D–A progression.")
 
     nxt = next_rank(profile.rank)
     if nxt is None:
