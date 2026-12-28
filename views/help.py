@@ -21,7 +21,7 @@ HELP_CONTENT = {
         "🎮 Match Flow",
         (
             "At six players, join lobby voice and vote for a team setup. If no option gets a majority, teams are randomized. "
-            "After each game, players confirm its winner. First to three wins the best-of-five series; MMR updates once at the end."
+            "Orange creates the private match. After the best-of-five series, vote once for the winner. MMR updates once."
         ),
     ),
     "rank": (

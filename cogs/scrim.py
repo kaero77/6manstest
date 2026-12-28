@@ -61,6 +61,7 @@ from services.scrim_channels import (
     sanitize_channel_name,
 )
 from services.setup_validation import validate_guild_setup
+from services.staff_access import StaffAccess
 from services.team_formation import (
     draft_pick,
 )
@@ -72,7 +73,7 @@ from views.match_views import (
     WinnerVoteView,
 )
 from views.staff_views import StaffActionConfirmView, StaffOverviewView
-from views.tracker import ConfirmName
+from views.tracker import ConfirmName, TrackerReview
 
 if TYPE_CHECKING:
     from queue_manager import QueueManager
@@ -119,6 +120,7 @@ class ScrimCog(commands.Cog):
         self.guild_store = guild_store
         self.rank_roles_store = rank_roles_store or RankRolesStore(Path("data/rank_roles.json"))
         self.channels = ChannelQueueManager(max_size=config.queue_size)
+        self.staff_access = StaffAccess(guild_store, self.channels)
         self._opening: set[int] = set()
         self._timeout_tasks: dict[str, asyncio.Task] = {}
         self._queue_expiry_task: asyncio.Task | None = None
@@ -390,6 +392,41 @@ class ScrimCog(commands.Cog):
             return f"📈 <@{member_id}> automatically ranked as **{tier_name}**!"
         return None
 
+    async def _notify_match_players(self, guild: discord.Guild, match: ActiveMatch) -> None:
+        """DM each player a direct link to their new lobby voice channel."""
+        if match.lobby_voice_id is None:
+            return
+
+        voice_url = f"https://discord.com/channels/{guild.id}/{match.lobby_voice_id}"
+        embed = discord.Embed(
+            title=f"Match Ready · #{match.match_number}",
+            description=(
+                "Your 6 Mans match is ready. Join the lobby voice channel now "
+                "to complete the voice check and continue to team selection."
+            ),
+            color=discord.Color.blurple(),
+        )
+        embed.add_field(name="Lobby voice", value=f"<#{match.lobby_voice_id}>", inline=False)
+
+        for player in match.players:
+            member = guild.get_member(player.user_id) or self.bot.get_user(player.user_id)
+            if member is None:
+                logger.info("Could not resolve player %s to DM about match %s", player.user_id, match.match_id)
+                continue
+
+            view = discord.ui.View(timeout=None)
+            view.add_item(
+                discord.ui.Button(
+                    label="Join Match Voice",
+                    style=discord.ButtonStyle.link,
+                    url=voice_url,
+                )
+            )
+            try:
+                await member.send(embed=embed, view=view)
+            except (discord.Forbidden, discord.HTTPException):
+                logger.info("Could not DM player %s about ready match %s", player.user_id, match.match_id)
+
     async def _begin_lobby(self, channel: discord.TextChannel, players: list[QueuedPlayer]) -> None:
         guild = channel.guild
         match = ActiveMatch.new(
@@ -425,6 +462,7 @@ class ScrimCog(commands.Cog):
                 if lobby_message is None:
                     raise RuntimeError("Private lobby message was blocked by the channel policy")
                 match.lobby_message_id = lobby_message.id
+                await self._notify_match_players(guild, match)
                 try:
                     await send_to_allowed_channel(
                         channel, channel.id,
@@ -446,6 +484,7 @@ class ScrimCog(commands.Cog):
             if self.queue_manager:
                 self.queue_manager.clear_active_match(match.match_id)
             raise
+        await self._sync_staff(guild, created=(lobby_vc,))
 
     async def _reject_opening(self, interaction: discord.Interaction, channel_id: int | None) -> bool:
         if channel_id not in self._opening:
@@ -642,6 +681,7 @@ class ScrimCog(commands.Cog):
                 message = await send_to_allowed_channel(
                     text_ch,
                     match.text_channel_id,
+                    content=f"# ⏳ Team voting ends <t:{view.deadline}:R>",
                     embed=team_vote_embed(match, deadline=view.deadline),
                     view=view,
                 )
@@ -818,6 +858,7 @@ class ScrimCog(commands.Cog):
                 )
                 match.voice_orange_id = voice_orange.id
                 match.voice_blue_id = voice_blue.id
+                await self._sync_staff(guild, created=(voice_orange, voice_blue))
                 await send_to_allowed_channel(text_ch, match.text_channel_id, embed=match_ready_embed(match))
                 self._reserve_match_code(guild, match)
                 await send_to_allowed_channel(text_ch, match.text_channel_id, embed=private_match_embed(match))
@@ -1148,12 +1189,19 @@ class ScrimCog(commands.Cog):
                 "Waiting for staff verification. Use /linktracker if the link changed.", ephemeral=True)
             return
         identity = (profile.tracker_url, profile.rl_name)
-        if profile.tracker_url and confirmed != identity:
+        due = profile.tracker_url and time.time() >= profile.rl_name_confirmed_at + timedelta(days=14).total_seconds()
+        if due and confirmed != identity:
             name = discord.utils.escape_markdown(profile.rl_name or "Unknown")
             await interaction.response.send_message(
                 f"Is **{name}** still your Rocket League name?",
                 view=ConfirmName(self, interaction.user.id, channel_id, identity), ephemeral=True)
             return
+        if due:
+            try:
+                self.store.confirm_rl_name(interaction.user.id)
+            except OSError:
+                await interaction.response.send_message("Could not save your name confirmation. Retry.", ephemeral=True)
+                return
 
         queue_rank = self._queue_rank_for_channel(channel.guild, channel_id, interaction.user)
         player = self._make_queued_player(interaction.user, queue_rank)
@@ -1651,7 +1699,6 @@ class ScrimCog(commands.Cog):
         interaction: discord.Interaction,
         match_id: str,
         side: TeamSide,
-        game_number: int | None = None,
     ) -> None:
         match = self.channels.get_match(match_id)
         if match is None or match.state != MatchState.VOTING:
@@ -1667,37 +1714,18 @@ class ScrimCog(commands.Cog):
             if match.state != MatchState.VOTING:
                 await interaction.response.send_message("Voting is not active for this match.", ephemeral=True)
                 return
-            game_number = game_number or match.current_game_number
-            if game_number != match.current_game_number:
-                await interaction.response.send_message("That game vote has expired. Use the current vote below.", ephemeral=True)
-                return
             match.winner_votes[interaction.user.id] = side
             required = self._votes_required(match)
             count = match.orange_vote_count() if side == TeamSide.ORANGE else match.blue_vote_count()
-            game_winner = side if count >= required else None
-            winner = None
-            next_view = WinnerVoteView(self, match_id, match.current_game_number)
-            if game_winner is not None:
-                winner = match.record_game_winner(game_winner)
-                next_view = None if winner is not None else WinnerVoteView(
-                    self, match_id, match.current_game_number
-                )
+            winner = side if count >= required else None
             if winner is not None:
                 match.state = MatchState.FINALIZING
             embed = winner_vote_embed(match, required)
-        if game_winner is None:
-            await interaction.response.edit_message(embed=embed, view=next_view)
-            await interaction.followup.send(
-                f"Vote set to {side.value.title()} for game {game_number}. You can change it until confirmed.",
-                ephemeral=True,
-            )
-            return
-
+            if winner is None:
+                await interaction.response.edit_message(embed=embed, view=WinnerVoteView(self, match_id))
         if winner is None:
-            await interaction.response.edit_message(embed=embed, view=next_view)
             await interaction.followup.send(
-                f"Game {game_number} confirmed: {side.value.title()}. "
-                f"Series score is {match.orange_score}–{match.blue_score}; vote for game {match.current_game_number}.",
+                f"Series vote set to {side.value.title()}. You can change it until confirmed.",
                 ephemeral=True,
             )
             return
@@ -1773,40 +1801,128 @@ class ScrimCog(commands.Cog):
     def tracker_busy(self, uid: int) -> bool:
         return self.channels.user_in_active_match(uid) or self.channels.user_queued_channel(uid) is not None
 
-    def submit_tracker(self, uid: int, link: str) -> str:
+    @staticmethod
+    def _review_channel_ready(guild, channel) -> bool:
+        if (not isinstance(channel, discord.TextChannel) or channel.guild.id != guild.id
+                or channel.permissions_for(guild.default_role).view_channel):
+            return False
+        perms = channel.permissions_for(guild.me)
+        return perms.view_channel and perms.send_messages and perms.embed_links
+
+    def review_token(self, gid, uid):
+        review = self.store.get(uid).tracker_review_id or ""
+        return review.split(":", 1)[1] if review.startswith(f"{gid}:") else None
+
+    def tracker_wait(self, gid, uid):
+        approved = self.store.get(uid).tracker_approved_at.get(str(gid))
+        if approved is not None:
+            until = approved + self.guild_store.tracker_cooldown(gid) * 60
+            if until > time.time():
+                return f"Your next rank check is available <t:{until}:R> (<t:{until}:f>)."
+        return None
+
+    def can_verify_tracker(self, interaction):
+        if is_owner_or_admin(interaction):
+            return True
+        if not interaction.guild or not isinstance(interaction.user, discord.Member):
+            return False
+        role_id = self.guild_store.staff_role(interaction.guild.id)
+        return bool(role_id and role_id != interaction.guild.id
+                    and any(role.id == role_id for role in interaction.user.roles))
+
+    def review_player(self, interaction, uid, token):
+        guild = interaction.guild
+        if not guild or not self.can_verify_tracker(interaction) or interaction.user.id == uid:
+            return None
+        _, staff = self.guild_store.tracker_channels(guild.id)
+        if not staff or interaction.channel_id != staff or not self._review_channel_ready(guild, guild.get_channel(staff)):
+            return None
+        player = guild.get_member(uid)
+        profile = self.store.get(uid)
+        if (player and not player.bot and profile.pending_tracker_url
+                and self.review_token(guild.id, uid) == token):
+            return player
+        return None
+
+    async def submit_tracker(self, guild, uid: int, link: str, *, renamed=False) -> str:
         if self.tracker_busy(uid):
             return "Leave the queue or finish your match before updating Tracker."
+        wait = self.tracker_wait(guild.id, uid)
+        if wait:
+            if renamed:
+                # Persist the reported change so an older confirmation cannot bypass review.
+                try:
+                    self.store.submit_tracker(uid, link, guild_id=guild.id)
+                except (OSError, ValueError):
+                    return "Could not record the name change. Please contact staff."
+                return wait + " Queuing paused. Submit your updated link then with /linktracker."
+            return wait
         try:
-            self.store.submit_tracker(uid, link)
+            self.store.submit_tracker(uid, link, guild_id=guild.id)
         except ValueError as exc:
             return f"Use /linktracker with your full Rocket League Tracker profile URL. {exc}"
         except OSError:
             return "Could not save your Tracker. Please try again."
+        _, staff_id = self.guild_store.tracker_channels(guild.id)
+        if staff_id:
+            channel = guild.get_channel(staff_id)
+            url = self.store.get(uid).pending_tracker_url
+            title = "Rocket League name change" if renamed else "Tracker submitted"
+            notice = discord.Embed(
+                title=title, color=discord.Color.gold(),
+                description=f"<@{uid}> | [Tracker profile]({url})\n"
+                            "Check account ownership and name, then approve with current ranked 2v2 MMR.")
+            notice.set_footer(text=f"Review {uid} / {self.review_token(guild.id, uid)}")
+            if self._review_channel_ready(guild, channel):
+                try:
+                    sent = await send_to_allowed_channel(
+                        channel, staff_id, embed=notice, view=TrackerReview(self, url),
+                        allowed_mentions=discord.AllowedMentions.none())
+                    if sent is not None:
+                        return "Tracker saved. Staff have been notified. Queuing is paused until verification."
+                except discord.HTTPException:
+                    logger.exception("Tracker review notification failed in guild %s", guild.id)
+            return ("Tracker saved, but staff could not be notified. Contact an admin or resubmit "
+                    "after staff fix the review channel. Queuing is paused until verification.")
         return ("Queue access paused for staff review. Use /linktracker if your URL changed. "
-                "Ask an admin to check your name and current 2v2 MMR with /verifytracker.")
+                "Ask staff to check your name and current 2v2 MMR with /verifytracker.")
 
     @commands.command(name="rankcheck")
     async def prefix_rankcheck(self, ctx, *, link: str = ""):
-        if (self.bot.intents.message_content and ctx.guild and isinstance(ctx.channel, discord.TextChannel)
-                and self.guild_store.is_scrim_channel(ctx.guild.id, ctx.channel.id)):
-            await ctx.reply(self.submit_tracker(ctx.author.id, link), mention_author=False)
+        if not self.bot.intents.message_content or not ctx.guild or not isinstance(ctx.channel, discord.TextChannel):
+            return
+        link_id, _ = self.guild_store.tracker_channels(ctx.guild.id)
+        if ctx.channel.id == link_id or (not link_id and self.guild_store.is_scrim_channel(ctx.guild.id, ctx.channel.id)):
+            await ctx.reply(await self.submit_tracker(ctx.guild, ctx.author.id, link), mention_author=False)
 
     @app_commands.command(name="linktracker", description="Submit your RL Tracker for staff review. Pauses queuing until verified.")
     async def linktracker(self, interaction: discord.Interaction, link: str):
-        await interaction.response.send_message(self.submit_tracker(interaction.user.id, link), ephemeral=True)
+        await interaction.response.defer(ephemeral=True)
+        message = await self.submit_tracker(interaction.guild, interaction.user.id, link)
+        await interaction.followup.send(message, ephemeral=True)
 
-    @app_commands.command(name="verifytracker", description="Confirm ownership, current RL name and ranked doubles MMR (admin)")
-    @app_commands.default_permissions(administrator=True)
+    @app_commands.command(name="verifytracker", description="Confirm ownership, current RL name and ranked doubles MMR (staff)")
     async def verifytracker(self, interaction: discord.Interaction, player: discord.Member,
                             link: str, name: str, doubles_mmr: app_commands.Range[int, 0, 3000]):
-        if not is_owner_or_admin(interaction) or player.bot:
-            await interaction.response.send_message("Only admins can verify human players.", ephemeral=True)
+        await self.approve_tracker(interaction, player, link, name, doubles_mmr)
+
+    async def approve_tracker(self, interaction, player, link, name, doubles_mmr, *, review_message=None):
+        if interaction.user.id == player.id:
+            await interaction.response.send_message("Another staff member must verify your Tracker.", ephemeral=True)
+            return
+        if not self.can_verify_tracker(interaction) or player.bot:
+            await interaction.response.send_message("Only authorised staff can verify human players.", ephemeral=True)
             return
         if self.tracker_busy(player.id):
             await interaction.response.send_message("Wait until the player is out of queue and match.", ephemeral=True)
             return
+        wait = self.tracker_wait(interaction.guild.id, player.id)
+        if wait:
+            await interaction.response.send_message(wait.replace("Your next", "This player's next"), ephemeral=True)
+            return
         try:
-            profile = self.store.verify_tracker(player.id, link, name, doubles_mmr, interaction.user.id)
+            profile = self.store.verify_tracker(player.id, link, name, doubles_mmr, interaction.user.id,
+                                                guild_id=interaction.guild.id)
         except ValueError as exc:
             await interaction.response.send_message(str(exc), ephemeral=True)
             return
@@ -1814,10 +1930,24 @@ class ScrimCog(commands.Cog):
             await interaction.response.send_message("Could not save verification. Retry.", ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True)
-        if profile.rank:
-            await self._apply_rank_role(player, profile.rank)
         rank = profile.rank.value if profile.rank else "unassigned"
-        await interaction.followup.send(f"Tracker verified for <@{player.id}>. 6 Mans rank {rank}.", ephemeral=True)
+        result = f"Tracker verified for <@{player.id}>. 6 Mans rank {rank}."
+        if review_message:
+            approved = discord.Embed(
+                title="Tracker approved", color=discord.Color.green(),
+                description=f"<@{player.id}> | [Tracker]({profile.tracker_url})\n"
+                            f"{discord.utils.escape_markdown(profile.rl_name)} | 2v2 {doubles_mmr} MMR | Rank {rank}\n"
+                            f"Approved by <@{interaction.user.id}>")
+            try:
+                await review_message.edit(embed=approved, view=None, allowed_mentions=discord.AllowedMentions.none())
+            except discord.HTTPException:
+                result += " The review message could not be updated."
+        if profile.rank:
+            try:
+                await self._apply_rank_role(player, profile.rank)
+            except discord.HTTPException:
+                result += " Check the player's Discord role."
+        await interaction.followup.send(result, ephemeral=True)
 
     @app_commands.command(name="rankcheck", description="Rank check a player (admin)")
     @app_commands.describe(player="Player to rank check", mmr="Their Rocket League MMR")
@@ -1826,7 +1956,14 @@ class ScrimCog(commands.Cog):
         if not is_owner_or_admin(interaction):
             await interaction.response.send_message("Only admins can rank check.", ephemeral=True)
             return
+        wait = self.tracker_wait(interaction.guild.id, player.id)
+        if wait:
+            await interaction.response.send_message(wait.replace("Your next", "This player's next"), ephemeral=True)
+            return
         profile = self.store.get(player.id)
+        if profile.pending_tracker_url:
+            await interaction.response.send_message("Approve the pending Tracker submission first.", ephemeral=True)
+            return
         if profile.rank_checked:
             await interaction.response.send_message("That player has already been rank checked. Use `/resetrankcheck` first.", ephemeral=True)
             return
@@ -2799,16 +2936,114 @@ class ScrimCog(commands.Cog):
 
     setup = app_commands.Group(name="setup", description="Configure the scrim bot (admin)", default_permissions=discord.Permissions(manage_guild=True))
 
+    async def _sync_staff(self, guild, **kwargs):
+        if not hasattr(self, "staff_access"):
+            return
+        try:
+            await self.staff_access.sync(guild, **kwargs)
+        except (OSError, discord.HTTPException):
+            logger.exception("Could not sync staff permissions for %s", guild.id)
+
+    @commands.Cog.listener()
+    async def on_ready(self):
+        for guild in self.bot.guilds:
+            await self._sync_staff(guild)
+
+    @commands.Cog.listener()
+    async def on_guild_channel_delete(self, channel):
+        if isinstance(channel, (discord.TextChannel, discord.VoiceChannel)):
+            await self.staff_access.forget_deleted(channel.guild.id, channel.id)
+
+    @setup.command(name="staffrole", description="Set the moderator and Tracker reviewer role, or clear it (admin)")
+    @app_commands.describe(role="Dedicated staff role", clear="Remove the staff role and restore prior access")
+    async def setup_staffrole(self, interaction: discord.Interaction, role: discord.Role | None = None,
+                              clear: bool = False):
+        guild = interaction.guild
+        if not is_owner_or_admin(interaction):
+            await interaction.response.send_message("Only the owner or an administrator can assign staff.", ephemeral=True)
+            return
+        if (role is None) != clear:
+            await interaction.response.send_message("Choose a staff role or set clear to True.", ephemeral=True)
+            return
+        if role and (role.guild.id != guild.id or role.is_default() or role.managed
+                     or role.id in self.guild_store.all_rank_roles(guild.id).values()
+                     or role.id in self.rank_roles_store.all_tier_role_ids(guild.id)):
+            await interaction.response.send_message("Choose a dedicated staff role, separate from ranks and bots.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        try:
+            failed = await self.staff_access.sync(guild, change=True, role=role)
+        except OSError:
+            await interaction.followup.send("Storage error. Check /setup list and rerun /setup staffrole.", ephemeral=True)
+            return
+        message = (f"{role.mention} can verify Trackers, read and write in queues and join match voice channels."
+                   if role else "Staff role cleared.")
+        if failed:
+            message = (f"Role setting saved. Could not update {len(failed)} channel permissions including "
+                       + ", ".join(f"<#{cid}>" for cid in failed[:8])
+                       + ". Check Manage Roles and rerun this command.")
+        await interaction.followup.send(message, ephemeral=True)
+
     async def _enable_channel(self, interaction: discord.Interaction) -> bool:
         if not isinstance(interaction.channel, discord.TextChannel) or interaction.guild is None:
             return False
         try:
             self.guild_store.add_scrim_channel(interaction.guild.id, interaction.channel_id)
+            await self._sync_staff(interaction.guild)
+        except ValueError as exc:
+            await interaction.response.send_message(str(exc), ephemeral=True)
+            return
         except OSError:
             logger.exception("Cannot save channel setup")
             await interaction.response.send_message("Could not save channel settings. Try again.", ephemeral=True)
             return False
         return True
+
+    @setup.command(name="trackercooldown", description="Set the wait after Tracker approval in minutes. Zero disables it.")
+    @app_commands.default_permissions(manage_guild=True)
+    async def setup_trackercooldown(self, interaction: discord.Interaction,
+                                    minutes: app_commands.Range[int, 0, 525600]):
+        if not interaction.permissions.manage_guild:
+            await interaction.response.send_message("You need Manage Server.", ephemeral=True)
+            return
+        try:
+            self.guild_store.set_tracker_cooldown(interaction.guild.id, minutes)
+            message = (f"Players must wait {minutes:,} minutes after approval to submit again."
+                       if minutes else "Tracker cooldown disabled.")
+        except OSError:
+            message = "Could not save the cooldown. Previous setting retained."
+        await interaction.response.send_message(message, ephemeral=True)
+
+    @setup.command(name="trackerchannels", description="Set player and private staff Tracker channels, or omit both to reset")
+    @app_commands.default_permissions(manage_guild=True)
+    async def setup_trackerchannels(self, interaction: discord.Interaction,
+                                    players: discord.TextChannel | None = None,
+                                    staff: discord.TextChannel | None = None):
+        guild = interaction.guild
+        if not interaction.permissions.manage_guild:
+            message = "You need Manage Server."
+        elif (players is None) != (staff is None):
+            message = "Select both channels or omit both to reset."
+        elif staff and (players.guild.id != guild.id or players.id == staff.id
+                        or not self._review_channel_ready(guild, staff)
+                        or not staff.permissions_for(interaction.user).view_channel
+                        or not players.permissions_for(guild.me).view_channel
+                        or not players.permissions_for(guild.me).send_messages
+                        or self.channels.find_match_in_channel(staff.id)
+                        or self.channels.find_match_in_channel(players.id)):
+            message = ("Choose two different permanent channels the bot can see and post in. "
+                       "Hide staff review from @everyone, grant yourself access and give the bot Embed Links.")
+        else:
+            try:
+                self.guild_store.set_tracker_channels(guild.id, players and players.id, staff and staff.id)
+                await self._sync_staff(guild)
+                message = (f"Submit in {players.mention}. Review and verify in {staff.mention}."
+                           if staff else "Tracker routing reset. Use enabled bot channels again.")
+            except ValueError as exc:
+                message = str(exc)
+            except OSError:
+                message = "Could not save Tracker channels. Previous settings retained."
+        await interaction.response.send_message(message, ephemeral=True)
 
     @setup.command(name="queuepanel", description="Enable this channel and post or refresh its queue panel")
     @app_commands.default_permissions(manage_guild=True)
@@ -2833,6 +3068,9 @@ class ScrimCog(commands.Cog):
     @app_commands.choices(rank=[app_commands.Choice(name=r[0], value=r[1]) for r in queue_rank_choices()])
     @app_commands.default_permissions(manage_guild=True)
     async def setup_rank_role(self, interaction: discord.Interaction, rank: app_commands.Choice[str], role: discord.Role) -> None:
+        if self.guild_store.staff_role(interaction.guild.id) == role.id:
+            await interaction.response.send_message("Choose a separate rank role from the staff role.", ephemeral=True)
+            return
         self.guild_store.set_rank_role(interaction.guild.id, Rank(rank.value), role.id)
         await interaction.response.send_message(f"Rank {rank.value} -> {role.mention}.", ephemeral=True)
 
@@ -2862,6 +3100,7 @@ class ScrimCog(commands.Cog):
             return
         try:
             self.guild_store.remove_scrim_channel(interaction.guild.id, interaction.channel_id)
+            await self._sync_staff(interaction.guild)
         except OSError:
             logger.exception("Cannot disable channel")
             await interaction.response.send_message("Could not save channel settings. Try again.", ephemeral=True)
@@ -2893,6 +3132,13 @@ class ScrimCog(commands.Cog):
                 value="\n".join(f"<#{cid}>" for cid in channels),
                 inline=False,
             )
+        staff_id = self.guild_store.staff_role(gid)
+        embed.add_field(name="Staff role", value=f"<@&{staff_id}>" if staff_id else "Not set")
+        minutes = self.guild_store.tracker_cooldown(gid)
+        embed.add_field(name="Tracker cooldown", value=f"{minutes:,} minutes" if minutes else "Off")
+        link, staff = self.guild_store.tracker_channels(gid)
+        if link:
+            embed.add_field(name="Tracker", value=f"Submit <#{link}> | Review <#{staff}>", inline=False)
         panels = self.guild_store.all_queue_panels(gid)
         if panels:
             embed.add_field(name="Queue Panels", value="\n".join(f"<#{cid}>" for cid in panels), inline=False)
@@ -3001,6 +3247,9 @@ class ScrimCog(commands.Cog):
         if min_mmr > max_mmr:
             await interaction.response.send_message("min_mmr must be less than or equal to max_mmr.", ephemeral=True)
             return
+        if self.guild_store.staff_role(interaction.guild.id) == role.id:
+            await interaction.response.send_message("Choose a separate tier role from the staff role.", ephemeral=True)
+            return
         self.rank_roles_store.set_tier(interaction.guild.id, rank_name, min_mmr, max_mmr, role.id)
         await interaction.response.send_message(
             f"Set tier **{rank_name}**: {min_mmr}-{max_mmr} MMR → {role.mention}", ephemeral=True
@@ -3054,6 +3303,11 @@ class ScrimCog(commands.Cog):
             guild.default_role: discord.PermissionOverwrite(read_messages=False, view_channel=False),
             rank_role: discord.PermissionOverwrite(read_messages=True, view_channel=True, send_messages=True, connect=True, speak=True),
         }
+        staff_id = self.guild_store.staff_role(guild.id)
+        if staff_id and channel.id in self.staff_access.targets(guild.id):
+            staff = guild.get_role(staff_id)
+            if staff and staff != rank_role:
+                overwrites[staff] = channel.overwrites_for(staff)
         try:
             await channel.edit(overwrites=overwrites, reason=f"Channel restricted to {rank_role.name}")
             await interaction.response.send_message(

@@ -35,7 +35,7 @@ Player-facing embeds use a shared SSA 6 Mans visual header, section labels, pale
 2. The bot links a private match room in the queue. Players and staff can see the room. The lobby card updates as players join or leave lobby voice and shows a Discord countdown to timeout.
 3. Players have 60 seconds to choose a method. A majority ends the vote early. Without one, teams are randomized. Players vote for **Balanced**, **Team Captains**, **Randomise**, or **Choose Teams**. Balanced mode minimizes team MMR difference among valid splits; it does not promise a maximum gap. Draft and self-pick modes are not MMR-balanced.
 4. The bot creates temporary orange and blue voice channels.
-5. After each game, players vote for that game's winner in the private room. Each player has one ballot and can change it until the game is confirmed. Four of six players must agree; the first team to three confirmed wins takes the best-of-five series.
+5. Orange creates the private match and Blue joins. After the best of five, vote once for the series winner. Four matching votes confirm the result. Players can change their ballot until then.
 6. The bot posts the series winner and recorded score in the queue channel and applies MMR once, after the series is confirmed. MMR changes by **7–13** based on team-average MMR difference.
 7. Temporary text and voice channels are deleted during normal completion and cancellation. If the process restarts mid-match, the bot cancels the match and retries cleanup for tracked channels; the series does not resume.
 
@@ -171,20 +171,60 @@ See [DEPLOYMENT.md](DEPLOYMENT.md) for hosting expectations and backup/restore c
 
 Guild config (roles, channels) is stored in `data/guild.json`. Player data in `data/players.json`.
 
+## Staff access
+
+An administrator or owner can run `/setup staffrole role:@Staff` with a dedicated
+Discord role. Assign that role to trusted moderators in Discord. It cannot be a
+bot-managed role, @everyone, or a role automatically assigned by the rank system.
+
+- Read, see history and send messages in enabled queue channels and the Tracker review channel.
+- View and join 6 Mans lobby and team voice channels, including new ones.
+- Verify other players using the review button or `/verifytracker`. Enter current ranked
+  2v2 MMR manually after checking ownership, name and the rating history for boosting.
+
+This grants no server administration, member movement or general role management.
+The bot needs Manage Roles and permission to edit the target channel overwrites.
+Individual member denials can still block access. Use `/setup list` to see the role.
+Repeat the command to retry failed permission changes or replace the role.
+Use `/setup staffrole clear:True` to stop delegation and restore the permission bits
+the bot changed. If Discord rejects cleanup, fix permissions and retry clearing.
+
 ## Rocket League Tracker
 
-In an enabled channel use `/linktracker` with your Rocket League Tracker profile URL.
+With Manage Server, run `/setup trackerchannels players:#link-tracker staff:#tracker-review`.
+Choose two different permanent text channels. The bot needs View Channel and Send Messages
+in both, plus Embed Links in staff review. Hide the review channel from @everyone and check that only staff roles and the
+bot have access. Do not enable a queue there. Neither channel needs a queue panel.
+
+Once configured, only the player channel accepts submissions. The staff channel receives
+the Discord player, submitted URL and review instructions, including reported name changes.
+The owner, administrators and designated staff can use `/verifytracker` there. Use the newest
+submission. A failed alert leaves the link pending and the player can retry. Run
+`/setup trackerchannels` without options to restore the default enabled-channel behavior.
+
+In the submission channel use `/linktracker` with your Rocket League Tracker profile URL.
 Submitting pauses queue access until staff review. You can correct a pending URL by resubmitting.
 The link appears on `/profile` for other players to see. Linking is optional.
 For the public `!rankcheck <URL>` alias, enable Message Content Intent in the Discord
 developer portal, set `ENABLE_PREFIX_RANKCHECK=1` in .env and restart.
 
-An admin other than the player must check ownership independently, open the pending
-link in `/profile`, and run `/verifytracker player link name doubles_mmr` with the
-current ranked 2v2 rating. A URL alone proves neither ownership nor rating.
-First verification places unranked players using the configured rank thresholds; ratings below 1100 start in Universal. Reverification preserves competitive progress. The displayed rating is a snapshot.
+A reviewer other than the player clicks **Open Tracker**, checks ownership and the
+current Rocket League name, then clicks **Review & approve**. Confirm or correct
+the name and enter the current ranked 2v2 MMR. Epic profile URLs suggest a name,
+which staff must check. Submitting approves the player. Only the newest request
+works, even after restarts. For older messages or missing buttons use
+`/verifytracker player link name doubles_mmr` with the link from `/profile`. A URL
+alone proves neither ownership nor rating.
 
-Linked players confirm their Rocket League name when joining. Choose **Name changed**
+Use `/setup trackercooldown minutes:1440` for a day or choose 0 to disable (default).
+The current setting applies to the last approval in this server. Pending corrections
+do not restart the timer. A name change reported during the wait pauses queuing.
+Submit the current link after expiry to notify staff.
+First verification places unranked players using the configured rank thresholds;
+ratings below 1100 start in Universal. Reverification preserves competitive
+progress. The displayed rating is a snapshot.
+
+Linked players confirm their Rocket League name on the first join at least 14 days after verification or their last confirmation. Choose **Name changed**
 to pause joining and request another review, then use `/linktracker` if the URL changed.
 Discord renames have no effect. The bot cannot detect unreported changes or automatically
 fetch live ratings. Duplicate checks cover matching profile URLs, not alternate accounts.

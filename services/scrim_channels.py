@@ -94,7 +94,9 @@ def build_team_voice_overwrites(
         ),
     }
     team = discord.PermissionOverwrite(view_channel=True, connect=True, speak=True, stream=True)
-    blocked = discord.PermissionOverwrite(view_channel=True, connect=False, speak=False)
+    # @everyone already denies Connect. A member-level denial would also
+    # override an explicit staff role grant when the moderator is playing.
+    blocked = discord.PermissionOverwrite(view_channel=True, speak=False)
     for user_id in team_ids:
         overwrites[discord.Object(id=user_id)] = team
     for user_id in opponent_ids:

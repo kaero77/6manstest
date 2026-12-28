@@ -1,4 +1,6 @@
 import json
+import secrets
+import time
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -46,6 +48,9 @@ class PlayerProfile:
     season_peak_mmr: int = 0
     season_history: dict[str, dict] = field(default_factory=dict)
     trial_rank: Rank | None = None
+    rl_name_confirmed_at: int = 0
+    tracker_review_id: str | None = None
+    tracker_approved_at: dict[str, int] = field(default_factory=dict)
     tracker_url: str | None = None
     pending_tracker_url: str | None = None
     rl_name: str | None = None
@@ -102,6 +107,9 @@ class PlayerProfile:
             "season_peak_mmr": self.season_peak_mmr,
             "season_history": self.season_history,
             "trial_rank": self.trial_rank.value if self.trial_rank else None,
+            "rl_name_confirmed_at": self.rl_name_confirmed_at,
+            "tracker_review_id": self.tracker_review_id,
+            "tracker_approved_at": self.tracker_approved_at,
             "tracker_url": self.tracker_url,
             "pending_tracker_url": self.pending_tracker_url,
             "rl_name": self.rl_name,
@@ -153,6 +161,9 @@ class PlayerProfile:
             season_history={str(key): value for key, value in data.get("season_history", {}).items()
                             if isinstance(value, dict)},
             trial_rank=Rank(data["trial_rank"]) if data.get("trial_rank") else None,
+            rl_name_confirmed_at=data.get("rl_name_confirmed_at", max(data.get("tracker_approved_at", {}).values(), default=0)),
+            tracker_review_id=data.get("tracker_review_id"),
+            tracker_approved_at=data.get("tracker_approved_at", {}),
             tracker_url=data.get("tracker_url"),
             pending_tracker_url=data.get("pending_tracker_url"),
             rl_name=data.get("rl_name"),
@@ -264,30 +275,46 @@ class PlayerStore:
             raise ValueError("That Tracker is already verified for another player.")
         return link
 
-    def submit_tracker(self, uid: int, raw: str) -> None:
+    def submit_tracker(self, uid: int, raw: str, *, guild_id: int = 0) -> None:
         link = self._available_tracker(uid, raw)
         profile = self.get(uid)
-        previous = profile.pending_tracker_url
+        previous = profile.pending_tracker_url, profile.tracker_review_id
+        profile.tracker_review_id = f"{guild_id}:{secrets.token_hex(8)}"
         profile.pending_tracker_url = link
         try:
             self._save()
         except Exception:
-            profile.pending_tracker_url = previous
+            profile.pending_tracker_url, profile.tracker_review_id = previous
             raise
 
-    def verify_tracker(self, uid: int, raw: str, name: str, mmr: int, staff: int) -> PlayerProfile:
+    def confirm_rl_name(self, uid: int) -> None:
+        profile = self.get(uid)
+        previous = profile.rl_name_confirmed_at
+        profile.rl_name_confirmed_at = int(time.time())
+        try:
+            self._save()
+        except OSError:
+            profile.rl_name_confirmed_at = previous
+            raise
+
+    def verify_tracker(self, uid: int, raw: str, name: str, mmr: int, staff: int, *, guild_id: int = 0) -> PlayerProfile:
         link = self._available_tracker(uid, raw)
         profile = self.get(uid)
+        if profile.tracker_review_id and not profile.tracker_review_id.startswith(f"{guild_id}:"):
+            raise ValueError("Review this submission in its original server.")
         if profile.pending_tracker_url != link:
             raise ValueError("That link does not match the pending submission. Check /profile.")
         name = name.strip()
         if staff == uid or not 1 <= len(name) <= 64 or not name.isprintable() or not 0 <= mmr <= 3000:
-            raise ValueError("A different admin must verify a valid name and current 2v2 MMR.")
+            raise ValueError("Another staff member must verify a valid name and current 2v2 MMR.")
         place = (not profile.tracker_url and not profile.rank_checked
                  and profile.rank in (None, Rank.UNIVERSAL) and not profile.career_games and not profile.games_played)
         previous = deepcopy(profile.__dict__)
         profile.tracker_url = link
         profile.pending_tracker_url = None
+        profile.tracker_review_id = None
+        profile.rl_name_confirmed_at = int(time.time())
+        profile.tracker_approved_at[str(guild_id)] = profile.rl_name_confirmed_at
         profile.rl_name = name
         profile.tracker_verified_by = staff
         profile.tracker_2v2_mmr = mmr
