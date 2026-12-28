@@ -113,7 +113,7 @@ The current implementation fills the queue for a configured channel. It does not
 3. An admin starts the trial with `/granttrial`; three other players in the same rank use `/vote @player` to approve it
 4. RLCS ranks (S/X) are assigned manually by admins via `/assignrlcs`
 
-Player profile data, including peak and career records, is stored in the existing player store. Rank-local record/streak resets remain on rank changes; career totals persist. Seasons are manually managed: `/seasonreset <new season>` archives the current totals and resets seasonal stats for all saved players while preserving career stats and MMR. Automatic quarter changes do not reset the active season. Season keys can use labels such as `Season-2` or the existing `2027-Q1` format; archived keys cannot be reused. `/season` shows active standings or archived summaries and award leaders from saved season stats; standings and awards require five matches. Existing player JSON data is kept, and the active season key is saved in backward-compatible metadata. Match history remains in the existing match history store, which retains the latest 50 results. Private match feedback and observed lobby reliability events use additive tables in the existing SQLite QueueManager database; startup creates them without removing or rewriting existing tables.
+Player profile data, including peak and career records, is stored in the existing player store. Rank-local record/streak resets remain on rank changes; career totals persist. Seasons are manually managed: `/seasonreset <new season>` archives the current totals and resets seasonal stats for all saved players while preserving career stats and MMR. Automatic quarter changes do not reset the active season. Season keys can use labels such as `Season-2` or the existing `2027-Q1` format; archived keys cannot be reused. `/season` shows active standings or archived summaries and award leaders from saved season stats; standings and awards require five matches. Existing player JSON data is kept, and the active season key is saved in backward-compatible metadata. The match history store archives every series in the shared SQLite database and caches the latest ten active series in JSON. Private match feedback and observed lobby reliability events use additive tables in the existing SQLite QueueManager database; startup creates them without removing or rewriting existing tables.
 
 Achievements are derived from player records: first/10/50 wins, 100 career games, a five-win streak, 1800 peak MMR, S/X classification, and 80% success with/against a player across at least five recorded matches with saved lineups.
 
@@ -228,3 +228,7 @@ Linked players confirm their Rocket League name on the first join at least 14 da
 to pause joining and request another review, then use `/linktracker` if the URL changed.
 Discord renames have no effect. The bot cannot detect unreported changes or automatically
 fetch live ratings. Duplicate checks cover matching profile URLs, not alternate accounts.
+
+## Series archive and rlesport.gg
+
+See [setup and delivery contract](RLESPORT.md). SQLite retains the full history and the JSON buffer keeps ten recent series. External delivery is disabled by default.

@@ -17,6 +17,7 @@ from ping_panel import PingPanelCog, QueuePingView
 from queue_manager import QueueManager
 from services.channel_policy import send_to_allowed_channel
 from services.process_lock import ProcessLock
+from services.rlesport import start_uploader
 from system_control import SystemControlCog
 from views import register_persistent_views
 from views.tracker import TrackerReview
@@ -69,6 +70,8 @@ class ChannelRestrictedCommandTree(app_commands.CommandTree):
 
 
 class ScrimBot(commands.Bot):
+    _upload_task: asyncio.Task | None = None
+
     def __init__(self) -> None:
         intents = discord.Intents.default()
         intents.message_content = os.getenv("ENABLE_PREFIX_RANKCHECK") == "1"
@@ -87,6 +90,10 @@ class ScrimBot(commands.Bot):
 
     async def close(self) -> None:
         """Close the shared SQLite connection before discord.py shuts down."""
+        if self._upload_task is not None:
+            self._upload_task.cancel()
+            await asyncio.gather(self._upload_task, return_exceptions=True)
+            self._upload_task = None
         queue_manager = self.queue_manager
         if queue_manager is not None:
             try:
@@ -106,7 +113,12 @@ class ScrimBot(commands.Bot):
 
         self.queue_manager = QueueManager(self.scrim_cog)
         self.scrim_cog.queue_manager = self.queue_manager
+        archive = self.queue_manager.series_archive()
+        archive.recover(self.store)
+        self.scrim_cog.match_history.attach_archive(archive)
+        self.store.series_archive = archive
         self.scrim_cog.prepare_startup_recovery()
+        self._upload_task = start_uploader(archive)
 
         register_persistent_views(self, self.scrim_cog)
         self.add_view(TrackerReview(self.scrim_cog))

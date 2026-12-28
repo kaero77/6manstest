@@ -1,4 +1,6 @@
 import json
+import logging
+import sqlite3
 import secrets
 import time
 from copy import deepcopy
@@ -202,6 +204,7 @@ class PlayerStore:
 
     def __init__(self, path: Path) -> None:
         self.path = path
+        self.series_archive = None
         self._players: dict[int, PlayerProfile] = {}
         self._active_season_key: str | None = None
         self._load()
@@ -275,11 +278,11 @@ class PlayerStore:
             raise ValueError("That Tracker is already verified for another player.")
         return link
 
-    def submit_tracker(self, uid: int, raw: str, *, guild_id: int = 0) -> None:
+    def submit_tracker(self, uid: int, raw: str, *, guild_id: int = 0, source_id: int = 0) -> None:
         link = self._available_tracker(uid, raw)
         profile = self.get(uid)
         previous = profile.pending_tracker_url, profile.tracker_review_id
-        profile.tracker_review_id = f"{guild_id}:{secrets.token_hex(8)}"
+        profile.tracker_review_id = f"{guild_id}:{source_id}:{secrets.token_hex(8)}"
         profile.pending_tracker_url = link
         try:
             self._save()
@@ -310,6 +313,8 @@ class PlayerStore:
         place = (not profile.tracker_url and not profile.rank_checked
                  and profile.rank in (None, Rank.UNIVERSAL) and not profile.career_games and not profile.games_played)
         previous = deepcopy(profile.__dict__)
+        review = (profile.tracker_review_id or "").split(":")
+        source_id = int(review[1]) if len(review) == 3 and review[1].isdigit() else 0
         profile.tracker_url = link
         profile.pending_tracker_url = None
         profile.tracker_review_id = None
@@ -318,14 +323,25 @@ class PlayerStore:
         profile.rl_name = name
         profile.tracker_verified_by = staff
         profile.tracker_2v2_mmr = mmr
+        event_id = None
         try:
+            if self.series_archive:
+                event_id = self.series_archive.stage_link(profile, guild_id, source_id)
             if place:
-                return self.rank_check(uid, mmr, mmr_to_rank(mmr))
-            self._save()
-            return profile
+                self.rank_check(uid, mmr, mmr_to_rank(mmr))
+            else:
+                self._save()
         except Exception:
             profile.__dict__.update(previous)
+            if event_id:
+                self.series_archive.resolve_link(event_id, False)
             raise
+        if event_id:
+            try:
+                self.series_archive.resolve_link(event_id, True)
+            except sqlite3.Error:
+                logging.exception("Tracker link staged. Restart after repairing storage to resume uploads.")
+        return profile
 
     def get_rank(self, user_id: int) -> Rank | None:
         return self.get(user_id).rank

@@ -30,7 +30,7 @@ class ConfirmName(discord.ui.View):
             message = "This queue is disabled."
         else:
             await interaction.response.defer(ephemeral=True)
-            message = await self.cog.submit_tracker(interaction.guild, self.uid, profile.tracker_url, renamed=True)
+            message = await self.cog.submit_tracker(interaction.guild, self.uid, profile.tracker_url, renamed=True, source_id=self.channel_id)
             await interaction.followup.send(message, ephemeral=True)
             return
         await interaction.response.send_message(message, ephemeral=True)

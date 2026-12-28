@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 
 import discord
 
+from models.series_archive import SeriesArchive
 from models.queue import QueuedPlayer
 from models.ranks import Rank
 from ping_panel import QueuePingView
@@ -85,6 +86,9 @@ class QueueManager:
             ")"
         )
         self._conn.commit()
+
+    def series_archive(self):
+        return SeriesArchive(self._conn)
 
     def close(self) -> None:
         self._conn.close()

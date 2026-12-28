@@ -43,6 +43,8 @@ class MatchFlow(IsolatedAsyncioTestCase):
             self.cog = ScrimCog(bot, Mock(queue_size=6, bot_channel_id=10), players, settings, Mock())
         self.cog.queue_manager = QueueManager(self.cog, root / "queue_manager.db")
         self.addCleanup(self.cog.queue_manager.close)
+        self.archive = self.cog.queue_manager.series_archive()
+        self.cog.match_history.attach_archive(self.archive)
         self.cog.queue_manager.refresh_panel = AsyncMock(return_value=False)
         self.cog.rank_roles_store.find_tier.return_value = None
         self.cog.rank_roles_store.all_tier_role_ids.return_value = set()
@@ -268,6 +270,8 @@ class MatchFlow(IsolatedAsyncioTestCase):
         self.assertTrue(saved["played_at"])
         self.assertTrue(all("post_mmr" in row for row in saved["players"]))
         self.assertEqual(saved["winner_side"], "orange")
+        self.assertEqual(self.archive.oldest()["match_id"], match.match_id)
+        self.assertEqual(self.archive.oldest()["season"], self.cog.store.active_season_key)
         posted = next(c.kwargs["embeds"][0] for c in self.queue.send.await_args_list if "embeds" in c.kwargs)
         self.assertNotIn("0–0", posted.description)
         self.assertTrue(all(self.cog.store.get(m.id).career_games == 1 for m in self.members))

@@ -1,6 +1,9 @@
 """Persistent match result history for MMR revert."""
 
 import json
+import logging
+import sqlite3
+from itertools import islice
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -8,7 +11,7 @@ from pathlib import Path
 from models.json_storage import write_json_atomic
 
 DATA_PATH = Path("data/match_history.json")
-MAX_HISTORY = 50
+MAX_HISTORY = 10
 
 
 @dataclass
@@ -26,6 +29,7 @@ class MatchResult:
     orange_team: list[int] = field(default_factory=list)
     blue_team: list[int] = field(default_factory=list)
     queue_wait_seconds: dict[int, int] = field(default_factory=dict)
+    season: str | None = None
     # players: [{"user_id": int, "pre_mmr": int, "delta": int, "won": bool}]
 
 
@@ -52,6 +56,7 @@ class PendingResult:
 
 class MatchHistoryStore:
     def __init__(self, path: Path | None = None) -> None:
+        self.archive = None
         self.path = path or DATA_PATH
         self._results: list[dict] = []
         self.journal_path = self.path.with_suffix(".pending.json")
@@ -83,6 +88,29 @@ class MatchHistoryStore:
                 raise ValueError(f"Match history at {self.path} must be a JSON list; preserve it and restore a backup")
             self._results = data
 
+    def attach_archive(self, archive):
+        archive.migrate(self._results)
+        self.archive = archive
+        self._refresh_buffer()
+
+    def _refresh_buffer(self):
+        # SQLite is authoritative. Never undo awarded MMR for a cache write failure.
+        try:
+            self._results = list(reversed(list(self.archive.rows(newest=True, limit=MAX_HISTORY))))
+            self._save()
+        except (OSError, sqlite3.Error):
+            logging.exception("Could not refresh the local match history buffer")
+
+    def _rows(self, newest=False):
+        if self.archive:
+            return self.archive.rows(newest=newest)
+        return reversed(self._results) if newest else iter(self._results)
+
+    def persisted_result(self, mid):
+        if self.archive:
+            return self.archive.get(mid)
+        return MatchHistoryStore(self.path).get_result(mid)
+
     def _save(self) -> None:
         # Never age out evidence for a result still waiting for staff.
         pinned = [r for r in self._results[:-MAX_HISTORY] if r["match_id"] in self._pending]
@@ -98,7 +126,7 @@ class MatchHistoryStore:
 
     def begin_result(self, entry: PendingResult) -> None:
         self._check_available(entry)
-        if self.get_result(entry.match_id) is not None:
+        if self.get_result(entry.match_id) is not None or (self.archive and self.archive.contains(entry.match_id)):
             raise ValueError("Match already recorded")
         updated = {**self._pending, entry.match_id: entry}
         write_json_atomic(self.journal_path, [asdict(item) for item in updated.values()])
@@ -113,6 +141,13 @@ class MatchHistoryStore:
     def add_result(self, result: MatchResult) -> None:
         if self.get_result(result.match_id) is not None:
             raise ValueError("Duplicate match result")
+        if self.archive:
+            try:
+                self.archive.add(asdict(result))
+            except sqlite3.Error as exc:
+                raise OSError("Series transaction failed") from exc
+            self._refresh_buffer()
+            return
         self._results.append(asdict(result))
         try:
             self._save()
@@ -131,6 +166,8 @@ class MatchHistoryStore:
             self.remove_result(match_id)
 
     def get_result(self, match_id: str) -> dict | None:
+        if self.archive:
+            return self.archive.get(match_id)
         for r in reversed(self._results):
             if r["match_id"] == match_id:
                 return r
@@ -139,22 +176,20 @@ class MatchHistoryStore:
     def recent_results(self, limit: int = 5) -> list[dict]:
         if limit <= 0:
             return []
-        return list(reversed(self._results[-limit:]))
+        return list(islice(self._rows(newest=True), limit))
 
     def player_results(self, user_id: int, limit: int = 5) -> list[dict]:
         if limit <= 0:
             return []
-        matches = [
-            result for result in reversed(self._results)
-            if any(int(player.get("user_id", -1)) == user_id for player in result.get("players", []))
-        ]
-        return matches[:limit]
+        matches = (result for result in self._rows(newest=True)
+                   if any(int(p.get("user_id", -1)) == user_id for p in result.get("players", [])))
+        return list(islice(matches, limit))
 
     def player_pair_stats(self, user_id: int, *, min_games: int = 3) -> dict[str, list[dict]]:
         """Return eligible pair records using only results with recorded lineups."""
         teammate_stats: dict[int, dict[str, int]] = {}
         opponent_stats: dict[int, dict[str, int]] = {}
-        for result in self._results:
+        for result in self._rows():
             orange = {int(uid) for uid in result.get("orange_team", [])}
             blue = {int(uid) for uid in result.get("blue_team", [])}
             if not orange or not blue or orange & blue or user_id not in orange | blue:
@@ -203,7 +238,7 @@ class MatchHistoryStore:
         waits: list[int] = []
         hourly: dict[int, int] = {}
         dated_matches = 0
-        results = [row for row in self._results if guild_id is None or row.get("guild_id") == guild_id]
+        results = [row for row in self._rows() if guild_id is None or row.get("guild_id") == guild_id]
         for result in results:
             for raw_wait in result.get("queue_wait_seconds", {}).values():
                 try:
@@ -238,20 +273,24 @@ class MatchHistoryStore:
         }
 
     def has_later_player_results(self, match_id: str) -> bool:
-        index = next((i for i, result in enumerate(self._results) if result.get("match_id") == match_id), None)
-        if index is None:
+        result = self.get_result(match_id)
+        if not result:
             return False
-        affected = {
-            int(player.get("user_id", -1))
-            for player in self._results[index].get("players", [])
-        }
-        for later in self._results[index + 1:]:
-            later_ids = {int(player.get("user_id", -1)) for player in later.get("players", [])}
-            if affected & later_ids:
+        affected = {int(p["user_id"]) for p in result.get("players", [])}
+        for later in self._rows(newest=True):
+            if later["match_id"] == match_id:
+                break
+            if any(int(p["user_id"]) in affected for p in later.get("players", [])):
                 return True
         return False
 
     def remove_result(self, match_id: str) -> dict | None:
+        if self.archive:
+            result = self.get_result(match_id)
+            if result:
+                self.archive.revert(match_id)
+                self._refresh_buffer()
+            return result
         for i, r in enumerate(self._results):
             if r["match_id"] == match_id:
                 result = self._results.pop(i)

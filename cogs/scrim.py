@@ -989,6 +989,7 @@ class ScrimCog(commands.Cog):
             record["post_mmr"] = self.store.get(record["user_id"]).mmr_for_rank(Rank(record["queue_rank"]))
             record["delta"] = abs(record["post_mmr"] - record["pre_mmr"])
         self.match_history.add_result(MatchResult(
+            season=self.store.active_season_key,
             match_id=match.match_id,
             guild_id=guild.id,
             channel_id=match.lobby_channel_id,
@@ -1811,7 +1812,7 @@ class ScrimCog(commands.Cog):
 
     def review_token(self, gid, uid):
         review = self.store.get(uid).tracker_review_id or ""
-        return review.split(":", 1)[1] if review.startswith(f"{gid}:") else None
+        return review.rsplit(":", 1)[1] if review.startswith(f"{gid}:") else None
 
     def tracker_wait(self, gid, uid):
         approved = self.store.get(uid).tracker_approved_at.get(str(gid))
@@ -1844,7 +1845,7 @@ class ScrimCog(commands.Cog):
             return player
         return None
 
-    async def submit_tracker(self, guild, uid: int, link: str, *, renamed=False) -> str:
+    async def submit_tracker(self, guild, uid: int, link: str, *, renamed=False, source_id=0) -> str:
         if self.tracker_busy(uid):
             return "Leave the queue or finish your match before updating Tracker."
         wait = self.tracker_wait(guild.id, uid)
@@ -1852,13 +1853,13 @@ class ScrimCog(commands.Cog):
             if renamed:
                 # Persist the reported change so an older confirmation cannot bypass review.
                 try:
-                    self.store.submit_tracker(uid, link, guild_id=guild.id)
+                    self.store.submit_tracker(uid, link, guild_id=guild.id, source_id=source_id)
                 except (OSError, ValueError):
                     return "Could not record the name change. Please contact staff."
                 return wait + " Queuing paused. Submit your updated link then with /linktracker."
             return wait
         try:
-            self.store.submit_tracker(uid, link, guild_id=guild.id)
+            self.store.submit_tracker(uid, link, guild_id=guild.id, source_id=source_id)
         except ValueError as exc:
             return f"Use /linktracker with your full Rocket League Tracker profile URL. {exc}"
         except OSError:
@@ -1893,12 +1894,12 @@ class ScrimCog(commands.Cog):
             return
         link_id, _ = self.guild_store.tracker_channels(ctx.guild.id)
         if ctx.channel.id == link_id or (not link_id and self.guild_store.is_scrim_channel(ctx.guild.id, ctx.channel.id)):
-            await ctx.reply(await self.submit_tracker(ctx.guild, ctx.author.id, link), mention_author=False)
+            await ctx.reply(await self.submit_tracker(ctx.guild, ctx.author.id, link, source_id=ctx.channel.id), mention_author=False)
 
     @app_commands.command(name="linktracker", description="Submit your RL Tracker for staff review. Pauses queuing until verified.")
     async def linktracker(self, interaction: discord.Interaction, link: str):
         await interaction.response.defer(ephemeral=True)
-        message = await self.submit_tracker(interaction.guild, interaction.user.id, link)
+        message = await self.submit_tracker(interaction.guild, interaction.user.id, link, source_id=interaction.channel_id)
         await interaction.followup.send(message, ephemeral=True)
 
     @app_commands.command(name="verifytracker", description="Confirm ownership, current RL name and ranked doubles MMR (staff)")
@@ -1926,7 +1927,7 @@ class ScrimCog(commands.Cog):
         except ValueError as exc:
             await interaction.response.send_message(str(exc), ephemeral=True)
             return
-        except OSError:
+        except (OSError, sqlite3.Error):
             await interaction.response.send_message("Could not save verification. Retry.", ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True)
@@ -2384,7 +2385,7 @@ class ScrimCog(commands.Cog):
             return
         result = self.match_history.get_result(mid)
         try:
-            persisted = MatchHistoryStore(self.match_history.path).get_result(mid)
+            persisted = self.match_history.persisted_result(mid)
         except (OSError, ValueError):
             await interaction.followup.send("Cannot verify stored history. Lock retained.", ephemeral=True)
             return
@@ -2497,9 +2498,22 @@ class ScrimCog(commands.Cog):
                         snapshot["rank"] = mmr_to_rank(previous).value
                 snapshots[uid] = snapshot
 
-            for uid, snapshot in snapshots.items():
-                self.store.restore_snapshot(uid, snapshot)
-            self.match_history.remove_result(match_id)
+            archive = self.match_history.archive
+            if archive:
+                archive.stage_revert(match_id, snapshots)
+                self.channels.result_locks.update(ids)
+            try:
+                for uid, snapshot in snapshots.items():
+                    self.store.restore_snapshot(uid, snapshot)
+                self.match_history.remove_result(match_id)
+            except (sqlite3.Error, OSError):
+                if not archive:
+                    raise
+                logger.exception("Revert pending restart for %s", match_id)
+                await interaction.followup.send("Revert interrupted. Players locked until storage is repaired and the bot restarts.", ephemeral=True)
+                return
+            if archive:
+                self.channels.result_locks.difference_update(ids)
             role_errors = []
             for uid in ids:
                 member = guild.get_member(uid)
