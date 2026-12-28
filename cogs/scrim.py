@@ -984,8 +984,16 @@ class ScrimCog(commands.Cog):
                 if target_rank:
                     trials.append(f"<@{player.user_id}> is eligible to start a Rank {target_rank.value} promotion trial with `/granttrial`.")
 
-        # Save to match history
+        # Snapshot names before players can leave the guild or change their profiles.
+        roster_names = {p.user_id: p.display_name for p in match.players}
         for record in player_records:
+            uid = record["user_id"]
+            member = guild.get_member(uid)
+            display = getattr(member, "display_name", None)
+            record["discord_name"] = display if isinstance(display, str) and display.strip() else roster_names[uid]
+            profile = self.store.get(uid)
+            if profile.tracker_url and profile.rl_name:
+                record["rl_name"] = profile.rl_name
             record["post_mmr"] = self.store.get(record["user_id"]).mmr_for_rank(Rank(record["queue_rank"]))
             record["delta"] = abs(record["post_mmr"] - record["pre_mmr"])
         self.match_history.add_result(MatchResult(

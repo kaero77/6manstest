@@ -118,7 +118,7 @@ class ScrimBot(commands.Bot):
         self.scrim_cog.match_history.attach_archive(archive)
         self.store.series_archive = archive
         self.scrim_cog.prepare_startup_recovery()
-        self._upload_task = start_uploader(archive)
+        self._upload_task = start_uploader(archive, self.scrim_cog)
 
         register_persistent_views(self, self.scrim_cog)
         self.add_view(TrackerReview(self.scrim_cog))

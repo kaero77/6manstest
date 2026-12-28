@@ -9,23 +9,27 @@ The first startup imports existing results into data/queue_manager.db before
 refreshing data/match_history.json with the latest ten active series. Import is
 repeatable. Previously pruned records cannot be reconstructed.
 
-Set these values in the bot's local .env. Keep the key private.
+## Release checklist
 
-- RLESPORT_LIVE_SOURCES is a comma-separated list of approved guild ID and channel
-  ID pairs, for example 123:456,123:789. Include production queue channels and
-  the player submission channel. A name change reported in a queue uses that queue.
-  All other sources, legacy results and unknown origins default to test. Set this
-  before the first real series. Changing settings does not relabel queued events.
-- RLESPORT_ENABLED defaults to 0. Leave it off until Ryan confirms the proposed
-  fields, test isolation and acknowledgment format. Test events are delivered
-  with test=true once enabled. The receiver must keep them out of public records.
-- RLESPORT_KEY is the private bearer key. Set RLESPORT_ENABLED=1 and restart
-  after the endpoint is ready. No webhook URL override or redirects are used.
+Keep RLESPORT_ENABLED=0 and RLESPORT_LIVE_SOURCES empty until Ryan confirms the
+website update is published and approves testing. Keep RLESPORT_KEY private in
+.env. The first authorised run must be test-only. Before enabling, check that
+no queued event has test=false. The test flag is saved when an event is created.
+Changing the environment does not relabel existing events.
 
-## Proposed contract for Ryan
+After test acceptance and before production, schedule the admin command
+`/seasonreset Season-1` once, after confirming the season transition with staff.
+This archives the current season and resets seasonal stats while keeping MMR.
+Arrange persistent 24/7 hosting before production. For production only, allowlist
+approved guild ID and channel ID pairs in RLESPORT_LIVE_SOURCES, for example
+123:456,123:789. Include production queues and the submission channel. A rename
+reported in a queue uses that queue. Unlisted sources and imports default to test.
+Only set RLESPORT_ENABLED=1 and restart after explicit authorisation.
+
+## Webhook contract
 
 POST https://www.rlesport.gg/hooks/sixmans-bot with JSON and Authorization bearer
-authentication. Send a 2xx response with plain text OK after durable acceptance,
+authentication. Send an HTTP 200 response with plain text OK after durable acceptance,
 including duplicate deliveries. Deduplicate by event_id. Apply changes to the
 series by match_id so a distinct revert event is not discarded as a duplicate.
 The receiver should upsert player links by Discord ID. Examples use abbreviated
@@ -35,12 +39,12 @@ lineups and fictitious IDs. Live matches contain all participants.
 {
   "type": "series", "event_id": "example-1", "match_id": "abc123",
   "guild_id": "123", "channel_id": "456", "test": true, "reverted": false,
-  "season": "2026-Q4", "played_at": "2026-12-28T12:00:00+00:00",
+  "season": "Season-1", "played_at": "2026-12-28T12:00:00+00:00",
   "winner_side": "orange", "forced": false, "score": null, "game_winners": null,
   "orange_team": ["111"], "blue_team": ["222"],
   "players": [
-    {"discord_id":"111", "rank":"B", "pre_mmr":1600, "post_mmr":1610, "won":true},
-    {"discord_id":"222", "rank":"B", "pre_mmr":1600, "post_mmr":1590, "won":false}
+    {"discord_id":"111", "discord_name":"Example One", "rl_name":"Example", "rank":"B", "pre_mmr":1600, "post_mmr":1610, "won":true},
+    {"discord_id":"222", "discord_name":"Example Two", "rank":"B", "pre_mmr":1600, "post_mmr":1590, "won":false}
   ]
 }
 ```
@@ -53,10 +57,22 @@ lineups and fictitious IDs. Live matches contain all participants.
 {"type":"player_link","event_id":"example-3","guild_id":"123","discord_id":"111","test":true,"tracker_url":"https://rocketleague.tracker.network/rocket-league/profile/epic/Example/overview","rl_name":"Example"}
 ```
 
-The played_at value is the existing match start time. Older records can have
-missing fields, including season. New Tracker approvals trigger events. Existing
-verified profiles are not automatically exported. Replay uploads await a separate
-file contract.
+The played_at value is the match start time. Each player includes their Discord
+display name, falling back to the queued name, and rl_name when known. Older
+events can use cached guild members. A missing live name holds the event for
+review. Only test events can use an unknown-player placeholder. Universal and
+non-3v3 series are accepted but excluded from published stats by the receiver.
+
+## Offline player links
+
+Run `python scripts/export_verified_links.py GUILD_ID` for a count only.
+With `--write` it creates a private test-only JSON array in the ignored data
+directory. It never uploads or queues anything. It skips pending links and
+profiles without clear guild approval history. Check the count and agree on a
+transfer method before sharing. Existing files are never overwritten.
+
+Replay uploads remain optional and deferred until the address and file format
+are agreed. Scores and game_winners stay null.
 
 ## Recovery and checks
 
@@ -66,14 +82,16 @@ statistics and enqueue a correction with its original test flag. A crash during
 profile restoration is recovered on startup. Tracker approval stages the event
 before saving the player and reconciles interrupted saves on restart.
 
-One worker sends the oldest event first. Timeouts, network failures, HTTP errors
-and unexpected bodies retain it. Retry delay doubles from 2 seconds to 5 minutes.
-A permanently rejected item blocks later events. Check the key, receiver and
-logs, then restart after correcting configuration. Never delete pending rows
-to bypass errors. Inspect counts on a read-only connection with these queries.
+One worker sends the oldest eligible event first. HTTP 400 holds the original
+payload with its reason. Other events continue. A separate worker retries alerts
+every 30 seconds in that server's private Tracker review channel. Configure it
+with `/setup trackerchannels`. Messages remain held after notification for manual
+review. Other HTTP failures, timeouts and unexpected bodies retry with delays
+from 2 seconds to 5 minutes. Use a read-only connection for these checks.
 
 ```sql
 SELECT reverted, count(*) FROM series_archive GROUP BY reverted;
-SELECT staged, count(*) FROM rlesport_outbox GROUP BY staged;
+SELECT count(*) AS live_pending FROM rlesport_outbox WHERE json_extract(payload,'$.test')=0;
+SELECT event_id, staged FROM rlesport_outbox WHERE staged LIKE 'alert:%' OR staged LIKE 'rejected:%';
 SELECT count(*) FROM series_revert_pending;
 ```

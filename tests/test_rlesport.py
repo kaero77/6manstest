@@ -11,7 +11,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from models.match_history import MatchHistoryStore, MatchResult
 from models.player_store import PlayerStore
 from models.series_archive import SeriesArchive
-from services.rlesport import deliver_one, start_uploader, upload_loop, URL
+from services.rlesport import deliver_one, start_uploader, upload_loop, notify_staff, URL
+from scripts.export_verified_links import verified_links
 
 LINK = "https://rocketleague.tracker.network/rocket-league/profile/epic/Test/overview"
 UID = 987654321987654321
@@ -19,7 +20,7 @@ UID = 987654321987654321
 
 def series(mid):
     return MatchResult(str(mid), 100, 11, "orange", 0, 0,
-                       players=[{"user_id": UID, "pre_profile": {"private": True}, "won": True}],
+                       players=[{"user_id": UID, "discord_name": "Display Name", "pre_profile": {"private": True}, "won": True}],
                        orange_team=[UID], blue_team=[2], season="Season-1")
 
 
@@ -111,6 +112,65 @@ class ArchiveTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.history.get_result("1"))
         self.assertTrue(self.archive.contains("1"))
         self.assertIsNone(start_uploader(self.archive))
+
+    async def test_bad_request_retained_with_durable_staff_alert(self):
+        self.history.add_result(series(1))
+        self.history.add_result(series(2))
+        session = MagicMock()
+        response = session.post.return_value.__aenter__.return_value
+        response.status = 400
+        response.read = AsyncMock(return_value=b"bad field @everyone private-key")
+        await deliver_one(self.archive, session, "private-key")
+        self.open_archive()
+        self.assertEqual(self.archive.oldest()["match_id"], "2")
+        response.status = 200
+        response.read.return_value = b"OK"
+        await deliver_one(self.archive, session, "private-key")
+        self.assertIsNone(self.archive.oldest())
+        self.assertIsNotNone(self.history.get_result("1"))
+        cog = MagicMock()
+        cog.guild_store.tracker_channels.return_value = (9, 10)
+        channel = cog.bot.get_guild.return_value.get_channel.return_value
+        channel.id = 10
+        channel.send = AsyncMock()
+        cog._review_channel_ready.return_value = False
+        await notify_staff(self.archive, cog)
+        channel.send.assert_not_awaited()
+        cog._review_channel_ready.return_value = True
+        await notify_staff(self.archive, cog)
+        await notify_staff(self.archive, cog)
+        channel.send.assert_awaited_once()
+        alert = channel.send.await_args.kwargs["content"]
+        self.assertIn("bad field", alert)
+        self.assertNotIn("private-key", alert)
+        self.assertNotIn("@everyone", alert)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM rlesport_outbox WHERE staged LIKE 'rejected:%'").fetchone()[0], 1)
+
+    async def test_legacy_names_and_no_fabricated_live_player(self):
+        old = series(1)
+        del old.players[0]["discord_name"]
+        self.history.add_result(old)
+        session = MagicMock()
+        await deliver_one(self.archive, session, "key")
+        session.post.assert_not_called()
+        self.assertEqual(len(list(self.archive.pending_alerts())), 1)
+        self.history.add_result(series(2))
+        response = session.post.return_value.__aenter__.return_value
+        response.status = 201
+        response.read = AsyncMock(return_value=b"OK")
+        self.assertFalse(await deliver_one(self.archive, session, "key"))
+        self.assertEqual(self.archive.oldest()["match_id"], "2")
+
+    def test_offline_export_only_current_verified_in_guild(self):
+        profile = {"tracker_verified_by": 4, "tracker_url": LINK, "rl_name": "Example",
+                   "tracker_approved_at": {"100": 55}, "private": 123}
+        data = {"1": profile, "2": dict(profile, pending_tracker_url=LINK),
+                "3": dict(profile, tracker_approved_at={"100": 55, "200": 60}), "_meta": {}}
+        links = list(verified_links(data, 100))
+        self.assertEqual([p["discord_id"] for p in links], ["1"])
+        self.assertTrue(links[0]["test"])
+        self.assertNotIn("private", links[0])
+        self.assertEqual(links, list(verified_links(data, 100)))
 
     async def test_network_outage_retries_the_same_event(self):
         self.history.add_result(series(1))
