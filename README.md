@@ -33,7 +33,7 @@ Player-facing embeds use a shared SSA 6 Mans visual header, section labels, pale
 2. The bot links a private match room in the queue. Players and staff can see the room. The lobby card updates as players join or leave lobby voice and shows a Discord countdown to timeout.
 3. Players have 60 seconds to choose a method. A majority ends the vote early. Without one, teams are randomized. Players vote for **Balanced**, **Team Captains**, **Randomise**, or **Choose Teams**. Balanced mode minimizes team MMR difference among valid splits; it does not promise a maximum gap. Draft and self-pick modes are not MMR-balanced.
 4. The bot creates temporary orange and blue voice channels.
-5. After each game, players vote for that game's winner in the private room. Each player has one ballot and can change it until the game is confirmed. Four of six players must agree; the first team to three confirmed wins takes the best-of-five series.
+5. Orange creates the private match and Blue joins. After the best of five, vote once for the series winner. Four matching votes confirm the result. Players can change their ballot until then.
 6. The bot posts the series winner and recorded score in the queue channel and applies MMR once, after the series is confirmed. MMR changes by **7–13** based on team-average MMR difference.
 7. Temporary text and voice channels are deleted during normal completion and cancellation. If the process restarts mid-match, the bot cancels the match and retries cleanup for tracked channels; the series does not resume.
 
@@ -219,7 +219,7 @@ Submit the current link after expiry to notify staff.
 First verification places unranked or newly registered E players using the existing
 thresholds. Reverification preserves competitive progress. The displayed rating is a snapshot.
 
-Linked players confirm their Rocket League name when joining. Choose **Name changed**
+Linked players confirm their Rocket League name on the first join at least 14 days after verification or their last confirmation. Choose **Name changed**
 to pause joining and request another review, then use `/linktracker` if the URL changed.
 Discord renames have no effect. The bot cannot detect unreported changes or automatically
 fetch live ratings. Duplicate checks cover matching profile URLs, not alternate accounts.

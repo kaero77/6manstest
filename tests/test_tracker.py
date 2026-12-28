@@ -82,16 +82,27 @@ class VerificationTests(unittest.IsolatedAsyncioTestCase):
         await self.cog.handle_queue_join(interaction, 4)
         self.cog._make_queued_player.assert_not_called()
         p = self.store.verify_tracker(1, self.link, "Example", 1500, 9)
-        await self.cog.handle_queue_join(interaction, 4)
-        view = interaction.response.send_message.await_args.kwargs["view"]
-        await view.confirm.callback(interaction)
-        self.cog._make_queued_player.assert_called_once()
-        await self.cog.handle_queue_join(interaction, 4)
-        view = interaction.response.send_message.await_args.kwargs["view"]
-        await view.changed.callback(interaction)
-        self.assertTrue(p.pending_tracker_url)
-        await self.cog.handle_queue_join(interaction, 4, confirmed=view.identity)
-        self.cog._make_queued_player.assert_called_once()
+        due = p.rl_name_confirmed_at + 14 * 86400
+        with patch("time.time", return_value=due - 1):
+            await self.cog.handle_queue_join(interaction, 4)
+            self.cog._make_queued_player.assert_called_once()
+        with patch("time.time", return_value=due):
+            await self.cog.handle_queue_join(interaction, 4)
+            view = interaction.response.send_message.await_args.kwargs["view"]
+            await view.confirm.callback(interaction)
+            self.assertEqual(self.cog._make_queued_player.call_count, 2)
+        self.cog.store = PlayerStore(self.path)
+        self.assertEqual(self.cog.store.get(1).rl_name_confirmed_at, due)
+        with patch("time.time", return_value=due + 1):
+            await self.cog.handle_queue_join(interaction, 4)
+            self.assertEqual(self.cog._make_queued_player.call_count, 3)
+        with patch("time.time", return_value=due + 14 * 86400):
+            await self.cog.handle_queue_join(interaction, 4)
+            view = interaction.response.send_message.await_args.kwargs["view"]
+            await view.changed.callback(interaction)
+            self.assertTrue(self.cog.store.get(1).pending_tracker_url)
+            await self.cog.handle_queue_join(interaction, 4, confirmed=view.identity)
+            self.assertEqual(self.cog._make_queued_player.call_count, 3)
 
     def staff_channel(self):
         guild = Mock(id=8)
