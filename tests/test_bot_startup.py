@@ -1,3 +1,4 @@
+import asyncio
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
@@ -19,6 +20,16 @@ class BotStartupTests(unittest.IsolatedAsyncioTestCase):
         queue_manager.close.assert_called_once_with()
         discord_close.assert_awaited_once_with()
         self.assertIsNone(bot.queue_manager)
+
+    async def test_shutdown_cancels_upload_before_closing_sqlite(self):
+        bot = object.__new__(ScrimBot)
+        worker = bot._upload_task = asyncio.create_task(asyncio.sleep(60))
+        queue = bot.queue_manager = Mock()
+        queue.close.side_effect = lambda: self.assertTrue(worker.cancelled())
+        with patch.object(commands.Bot, "close", new_callable=AsyncMock):
+            await ScrimBot.close(bot)
+        queue.close.assert_called_once()
+        self.assertTrue(worker.cancelled())
 
     async def test_failed_guild_sync_is_retried_on_next_ready_event(self):
         tree = SimpleNamespace(
