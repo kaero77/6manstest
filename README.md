@@ -14,7 +14,7 @@ Discord bot for organizing 6-man (3v3) scrims with a custom rank system (Univers
 | **D** | 1100–1299 MMR |
 | **Universal** | Open queue for every rank; starts at 0 MMR and can go below zero |
 
-The Universal queue is a separate rating ladder. Any player rank, including unranked players, may join a queue configured for Universal; results change only their Universal MMR. Higher-ranked players keep their established rank MMR and can still use a queue one tier below them. Old Rank E profiles migrate to Universal at 0 MMR on load; their former E value is retained as retired historical data and does not affect their new rating.
+The Universal queue is open to players of every rank, including unranked players. Its rating starts at 0, can go negative, and is separate from every rank-specific rating. A player can join their assigned-rank queue or the queue one tier below; a match changes only the rating for the queue they played in. Their assigned rank and other queue ratings stay unchanged. For example, an A player in a B queue earns or loses B-queue MMR, while their A MMR is untouched. Old Rank E profiles migrate to Universal at 0 MMR on load; their former E value is retained as retired historical data and does not affect their new rating.
 
 For RLCS placements, “consistent” means meeting the placement in 3 of 6 events in the season. Subs, managers, and coaches do not count. These are the current placement rules and may be revised by staff in a future season.
 Use `/rules` in Discord to post the full rules embed.
@@ -47,9 +47,9 @@ Player-facing embeds use a shared SSA 6 Mans visual header, section labels, pale
 | `/commands` | List all bot commands |
 | `/help` | Open a private, topic-by-topic quick-start guide |
 | `/rules` | Show rank rules |
-| `/rank` | Your rank, scrim MMR, promotion status |
+| `/rank` | Your assigned rank and its MMR |
 | `/profile [player]` | Current and peak MMR, career and seasonal stats |
-| `/leaderboard` | Leaderboard for your rank tier |
+| `/leaderboard` | Leaderboard for the selected rank or queue rating |
 | `/season [season]` | Active or archived seasonal standings and recorded awards (five-match minimum) |
 | `/seasonreset <new season>` | Archive current season and start a manually named season (admin) |
 | `/compare @player` | Compare your profile with another player |
@@ -73,6 +73,7 @@ Player-facing embeds use a shared SSA 6 Mans visual header, section labels, pale
 | `/matchaudit` | View recorded staff actions for a match |
 | `/fixscrimaccess` | Fix players who can't see scrim channels |
 | `/setrank @player` | Set rank manually |
+| `/removerank @player <rank>` | Choose and remove one rank role; other ranks and queue MMR are kept |
 | `/assignrlcs @player <S/X/A/B>` | Assign a verified RLCS placement rank |
 | `/resetrankcheck @player` | Allow re-rank-check |
 | `/granttrial @player` | Grant trial for next rank |
@@ -181,7 +182,7 @@ developer portal, set `ENABLE_PREFIX_RANKCHECK=1` in .env and restart.
 An admin other than the player must check ownership independently, open the pending
 link in `/profile`, and run `/verifytracker player link name doubles_mmr` with the
 current ranked 2v2 rating. A URL alone proves neither ownership nor rating.
-First verification places unranked players using the existing D–S thresholds. Reverification preserves competitive progress. The displayed rating is a snapshot.
+First verification places unranked players using the configured rank thresholds; ratings below 1100 start in Universal. Reverification preserves competitive progress. The displayed rating is a snapshot.
 
 Linked players confirm their Rocket League name when joining. Choose **Name changed**
 to pause joining and request another review, then use `/linktracker` if the URL changed.
