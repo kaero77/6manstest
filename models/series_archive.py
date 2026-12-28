@@ -24,6 +24,8 @@ def result_event(row, *, legacy=False):
         "blue_team": list(map(str, row.get("blue_team", []))),
         "players": [
             {"discord_id": str(p["user_id"]), "rank": p.get("queue_rank"),
+             "discord_name": p.get("discord_name") or None,
+             **({"rl_name": p["rl_name"]} if p.get("rl_name") else {}),
              "pre_mmr": p.get("pre_mmr"), "post_mmr": p.get("post_mmr"), "won": p.get("won")}
             for p in row.get("players", [])
         ],
@@ -124,8 +126,26 @@ class SeriesArchive:
             self.resolve_link(event["event_id"], saved)
 
     def oldest(self):
-        row = self.db.execute("SELECT payload,staged FROM rlesport_outbox ORDER BY seq LIMIT 1").fetchone()
+        row = self.db.execute(
+            "SELECT payload,staged FROM rlesport_outbox WHERE staged IS NULL OR staged='link' "
+            "ORDER BY seq LIMIT 1").fetchone()
         return json.loads(row[0]) if row and not row[1] else None
+
+    def reject(self, event_id, reason):
+        # Keep the original payload and ID, but remove it from the sendable set.
+        with self.db:
+            self.db.execute("UPDATE rlesport_outbox SET staged=? WHERE event_id=? AND staged IS NULL",
+                            ("alert:" + reason, event_id))
+
+    def pending_alerts(self):
+        for payload, status in self.db.execute(
+                "SELECT payload,staged FROM rlesport_outbox WHERE staged LIKE 'alert:%' ORDER BY seq"):
+            yield json.loads(payload), status.removeprefix("alert:")
+
+    def alerted(self, event_id):
+        with self.db:
+            self.db.execute("UPDATE rlesport_outbox SET staged='rejected:' || substr(staged,7) "
+                            "WHERE event_id=? AND staged LIKE 'alert:%'", (event_id,))
 
     def acknowledge(self, event_id):
         with self.db:

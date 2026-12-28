@@ -240,6 +240,10 @@ class MatchFlow(IsolatedAsyncioTestCase):
 
     async def test_six_players_through_result_and_cleanup(self):
         match = await self.ready()
+        profile = self.cog.store.get(1)
+        profile.tracker_url = "https://rocketleague.tracker.network/rocket-league/profile/epic/Example/overview"
+        profile.rl_name = "Example"
+        self.members[0].display_name = "Updated name"
         await self.choose_balance()
         self.assertEqual(match.state, MatchState.VOTING)
         for m in self.members:
@@ -270,6 +274,11 @@ class MatchFlow(IsolatedAsyncioTestCase):
         self.assertTrue(saved["played_at"])
         self.assertTrue(all("post_mmr" in row for row in saved["players"]))
         self.assertEqual(saved["winner_side"], "orange")
+        exported = {p["discord_id"]: p for p in self.archive.oldest()["players"]}
+        self.assertEqual(exported["1"]["discord_name"], "Updated name")
+        self.assertEqual(exported["1"]["rl_name"], "Example")
+        self.assertNotIn("rl_name", exported["2"])
+        self.assertTrue(all(p["discord_name"] for p in exported.values()))
         self.assertEqual(self.archive.oldest()["match_id"], match.match_id)
         self.assertEqual(self.archive.oldest()["season"], self.cog.store.active_season_key)
         posted = next(c.kwargs["embeds"][0] for c in self.queue.send.await_args_list if "embeds" in c.kwargs)
