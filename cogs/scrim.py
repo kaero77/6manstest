@@ -669,6 +669,7 @@ class ScrimCog(commands.Cog):
                 message = await send_to_allowed_channel(
                     text_ch,
                     match.text_channel_id,
+                    content=f"# ⏳ Team voting ends <t:{view.deadline}:R>",
                     embed=team_vote_embed(match, deadline=view.deadline),
                     view=view,
                 )
@@ -1170,12 +1171,19 @@ class ScrimCog(commands.Cog):
                 "Waiting for staff verification. Use /linktracker if the link changed.", ephemeral=True)
             return
         identity = (profile.tracker_url, profile.rl_name)
-        if profile.tracker_url and confirmed != identity:
+        due = profile.tracker_url and time.time() >= profile.rl_name_confirmed_at + timedelta(days=14).total_seconds()
+        if due and confirmed != identity:
             name = discord.utils.escape_markdown(profile.rl_name or "Unknown")
             await interaction.response.send_message(
                 f"Is **{name}** still your Rocket League name?",
                 view=ConfirmName(self, interaction.user.id, channel_id, identity), ephemeral=True)
             return
+        if due:
+            try:
+                self.store.confirm_rl_name(interaction.user.id)
+            except OSError:
+                await interaction.response.send_message("Could not save your name confirmation. Retry.", ephemeral=True)
+                return
 
         queue_rank = self._queue_rank_for_channel(channel.guild, channel_id, interaction.user)
         player = self._make_queued_player(interaction.user, queue_rank)
@@ -1665,7 +1673,6 @@ class ScrimCog(commands.Cog):
         interaction: discord.Interaction,
         match_id: str,
         side: TeamSide,
-        game_number: int | None = None,
     ) -> None:
         match = self.channels.get_match(match_id)
         if match is None or match.state != MatchState.VOTING:
@@ -1681,37 +1688,18 @@ class ScrimCog(commands.Cog):
             if match.state != MatchState.VOTING:
                 await interaction.response.send_message("Voting is not active for this match.", ephemeral=True)
                 return
-            game_number = game_number or match.current_game_number
-            if game_number != match.current_game_number:
-                await interaction.response.send_message("That game vote has expired. Use the current vote below.", ephemeral=True)
-                return
             match.winner_votes[interaction.user.id] = side
             required = self._votes_required(match)
             count = match.orange_vote_count() if side == TeamSide.ORANGE else match.blue_vote_count()
-            game_winner = side if count >= required else None
-            winner = None
-            next_view = WinnerVoteView(self, match_id, match.current_game_number)
-            if game_winner is not None:
-                winner = match.record_game_winner(game_winner)
-                next_view = None if winner is not None else WinnerVoteView(
-                    self, match_id, match.current_game_number
-                )
+            winner = side if count >= required else None
             if winner is not None:
                 match.state = MatchState.FINALIZING
             embed = winner_vote_embed(match, required)
-        if game_winner is None:
-            await interaction.response.edit_message(embed=embed, view=next_view)
-            await interaction.followup.send(
-                f"Vote set to {side.value.title()} for game {game_number}. You can change it until confirmed.",
-                ephemeral=True,
-            )
-            return
-
+            if winner is None:
+                await interaction.response.edit_message(embed=embed, view=WinnerVoteView(self, match_id))
         if winner is None:
-            await interaction.response.edit_message(embed=embed, view=next_view)
             await interaction.followup.send(
-                f"Game {game_number} confirmed: {side.value.title()}. "
-                f"Series score is {match.orange_score}–{match.blue_score}; vote for game {match.current_game_number}.",
+                f"Series vote set to {side.value.title()}. You can change it until confirmed.",
                 ephemeral=True,
             )
             return

@@ -47,6 +47,7 @@ class PlayerProfile:
     season_peak_mmr: int = 0
     season_history: dict[str, dict] = field(default_factory=dict)
     trial_rank: Rank | None = None
+    rl_name_confirmed_at: int = 0
     tracker_review_id: str | None = None
     tracker_approved_at: dict[str, int] = field(default_factory=dict)
     tracker_url: str | None = None
@@ -104,6 +105,7 @@ class PlayerProfile:
             "season_peak_mmr": self.season_peak_mmr,
             "season_history": self.season_history,
             "trial_rank": self.trial_rank.value if self.trial_rank else None,
+            "rl_name_confirmed_at": self.rl_name_confirmed_at,
             "tracker_review_id": self.tracker_review_id,
             "tracker_approved_at": self.tracker_approved_at,
             "tracker_url": self.tracker_url,
@@ -144,6 +146,7 @@ class PlayerProfile:
             season_history={str(key): value for key, value in data.get("season_history", {}).items()
                             if isinstance(value, dict)},
             trial_rank=Rank(data["trial_rank"]) if data.get("trial_rank") else None,
+            rl_name_confirmed_at=data.get("rl_name_confirmed_at", max(data.get("tracker_approved_at", {}).values(), default=0)),
             tracker_review_id=data.get("tracker_review_id"),
             tracker_approved_at=data.get("tracker_approved_at", {}),
             tracker_url=data.get("tracker_url"),
@@ -247,6 +250,16 @@ class PlayerStore:
             profile.pending_tracker_url, profile.tracker_review_id = previous
             raise
 
+    def confirm_rl_name(self, uid: int) -> None:
+        profile = self.get(uid)
+        previous = profile.rl_name_confirmed_at
+        profile.rl_name_confirmed_at = int(time.time())
+        try:
+            self._save()
+        except OSError:
+            profile.rl_name_confirmed_at = previous
+            raise
+
     def verify_tracker(self, uid: int, raw: str, name: str, mmr: int, staff: int, *, guild_id: int = 0) -> PlayerProfile:
         link = self._available_tracker(uid, raw)
         profile = self.get(uid)
@@ -263,7 +276,8 @@ class PlayerStore:
         profile.tracker_url = link
         profile.pending_tracker_url = None
         profile.tracker_review_id = None
-        profile.tracker_approved_at[str(guild_id)] = int(time.time())
+        profile.rl_name_confirmed_at = int(time.time())
+        profile.tracker_approved_at[str(guild_id)] = profile.rl_name_confirmed_at
         profile.rl_name = name
         profile.tracker_verified_by = staff
         profile.tracker_2v2_mmr = mmr

@@ -184,6 +184,7 @@ def private_match_embed(match: ActiveMatch) -> discord.Embed:
     embed = discord.Embed(
         title="Private Match Info",
         description=(
+            "**Orange creates the private match. Blue joins.**\n\n"
             f"**Name**  `{match.private_match_name}`\n"
             f"**Password**  `{match.private_match_password}`"
         ),
@@ -199,20 +200,16 @@ def winner_vote_embed(match, votes_required: int) -> discord.Embed:
     blue_voters_text = " ".join(f"<@{uid}>" for uid in blue_voters) or "None"
 
     complete = match.state.value == "finalizing"
-    title = (
-        f"Series Complete · {match.orange_score} – {match.blue_score}"
-        if complete
-        else f"Game {match.current_game_number} · Confirm Winner · {len(match.winner_votes)}/{len(match.players)} voted"
-    )
+    leader = "Orange" if len(orange_voters) > len(blue_voters) else "Blue"
+    title = (f"{leader} wins the series" if complete else
+             f"Series Winner | {len(match.winner_votes)}/{len(match.players)} voted")
     description = (
-        f"Match `{match.match_id}` · {match.orange_score} – {match.blue_score}"
-        if complete
-        else (
-            f"Match `{match.match_id}`  ·  Series **{match.orange_score} – {match.blue_score}**\n"
-            f"Vote for this game. **{votes_required} matching votes** confirm it; first to 3 wins the series.\n"
-            f"🟧 **Orange**  {_vote_meter(match.orange_vote_count(), votes_required)}\n"
-            f"🟦 **Blue**  {_vote_meter(match.blue_vote_count(), votes_required)}"
-        )
+        f"Match `{match.match_id}` | Series result confirmed."
+        if complete else
+        f"Vote once after the **best-of-five series** ends.\n"
+        f"**{votes_required} matching votes** confirm the series winner.\n"
+        f"🟧 **Orange**  {_vote_meter(match.orange_vote_count(), votes_required)}\n"
+        f"🟦 **Blue**  {_vote_meter(match.blue_vote_count(), votes_required)}"
     )
     embed = discord.Embed(
         title=title,
@@ -222,12 +219,12 @@ def winner_vote_embed(match, votes_required: int) -> discord.Embed:
     if not complete:
         embed.add_field(
             name=f"ORANGE  ·  {match.orange_vote_count()} votes",
-            value=f"{_vote_meter(match.orange_vote_count(), votes_required)}\n{orange_voters_text}",
+            value=orange_voters_text,
             inline=True,
         )
         embed.add_field(
             name=f"BLUE  ·  {match.blue_vote_count()} votes",
-            value=f"{_vote_meter(match.blue_vote_count(), votes_required)}\n{blue_voters_text}",
+            value=blue_voters_text,
             inline=True,
         )
         embed.add_field(name="SERIES TEAMS", value=(
