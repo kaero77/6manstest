@@ -1,6 +1,6 @@
 # Rocket League 6-Man Scrim Bot
 
-Discord bot for organizing 6-man (3v3) scrims with a custom rank system (A–E, S, X), per-channel queues, one-time rank checks, and promotion tracking.
+Discord bot for organizing 6-man (3v3) scrims with a custom rank system (Universal, D–A, S, X), per-channel queues, one-time rank checks, and promotion tracking.
 
 ## Rank System
 
@@ -12,7 +12,9 @@ Discord bot for organizing 6-man (3v3) scrims with a custom rank system (A–E, 
 | **B** | 1550–1749 MMR; RLCS: consistent Top 32 or one Top 17 |
 | **C** | 1300–1549 MMR |
 | **D** | 1100–1299 MMR |
-| **E** | Below 1100 MMR |
+| **Universal** | Open queue for every rank; starts at 0 MMR and can go below zero |
+
+The Universal queue is open to players of every rank, including unranked players. Its rating starts at 0, can go negative, and is separate from every rank-specific rating. A player can join their assigned-rank queue or the queue one tier below; a match changes only the rating for the queue they played in. Their assigned rank and other queue ratings stay unchanged. For example, an A player in a B queue earns or loses B-queue MMR, while their A MMR is untouched. Old Rank E profiles migrate to Universal at 0 MMR on load; their former E value is retained as retired historical data and does not affect their new rating.
 
 For RLCS placements, “consistent” means meeting the placement in 3 of 6 events in the season. Subs, managers, and coaches do not count. These are the current placement rules and may be revised by staff in a future season.
 Use `/rules` in Discord to post the full rules embed.
@@ -45,9 +47,9 @@ Player-facing embeds use a shared SSA 6 Mans visual header, section labels, pale
 | `/commands` | List all bot commands |
 | `/help` | Open a private, topic-by-topic quick-start guide |
 | `/rules` | Show rank rules |
-| `/rank` | Your rank, scrim MMR, promotion status |
+| `/rank` | Your assigned rank and its MMR |
 | `/profile [player]` | Current and peak MMR, career and seasonal stats |
-| `/leaderboard` | Leaderboard for your rank tier |
+| `/leaderboard` | Leaderboard for the selected rank or queue rating |
 | `/season [season]` | Active or archived seasonal standings and recorded awards (five-match minimum) |
 | `/seasonreset <new season>` | Archive current season and start a manually named season (admin) |
 | `/compare @player` | Compare your profile with another player |
@@ -71,6 +73,7 @@ Player-facing embeds use a shared SSA 6 Mans visual header, section labels, pale
 | `/matchaudit` | View recorded staff actions for a match |
 | `/fixscrimaccess` | Fix players who can't see scrim channels |
 | `/setrank @player` | Set rank manually |
+| `/removerank @player <rank>` | Choose and remove one rank role; other ranks and queue MMR are kept |
 | `/assignrlcs @player <S/X/A/B>` | Assign a verified RLCS placement rank |
 | `/resetrankcheck @player` | Allow re-rank-check |
 | `/granttrial @player` | Grant trial for next rank |
@@ -133,9 +136,9 @@ python bot.py
 
 ### First-time server setup
 
-1. Create Discord roles: `Rank A`, `Rank B`, `Rank C`, `Rank D`, `Rank E`, `Rank S`, `Rank X`
+1. Create Discord roles: `Universal`, `Rank D`, `Rank C`, `Rank B`, `Rank A`, `Rank X`, `Rank S`
 2. With Manage Server, open each intended queue channel and run `/setup queuepanel` to post the persistent queue panel.
-3. Link roles there: `/setup rankrole rank:A role:@Rank A` (repeat for each rank).
+3. Link roles there: `/setup rankrole rank:Universal role:@Universal` (repeat for each configured rank queue).
 4. Post rules: `/rules`
 5. In that same channel, run `/setup validate` as a server member with **Manage Server**. The bot must be online and its guild commands synced. The result is visible only to you; apply any listed fixes and run it again.
 
@@ -210,14 +213,16 @@ current Rocket League name, then clicks **Review & approve**. Confirm or correct
 the name and enter the current ranked 2v2 MMR. Epic profile URLs suggest a name,
 which staff must check. Submitting approves the player. Only the newest request
 works, even after restarts. For older messages or missing buttons use
-`/verifytracker player link name doubles_mmr` with the link from `/profile`.
+`/verifytracker player link name doubles_mmr` with the link from `/profile`. A URL
+alone proves neither ownership nor rating.
 
 Use `/setup trackercooldown minutes:1440` for a day or choose 0 to disable (default).
 The current setting applies to the last approval in this server. Pending corrections
 do not restart the timer. A name change reported during the wait pauses queuing.
 Submit the current link after expiry to notify staff.
-First verification places unranked or newly registered E players using the existing
-thresholds. Reverification preserves competitive progress. The displayed rating is a snapshot.
+First verification places unranked players using the configured rank thresholds;
+ratings below 1100 start in Universal. Reverification preserves competitive
+progress. The displayed rating is a snapshot.
 
 Linked players confirm their Rocket League name on the first join at least 14 days after verification or their last confirmation. Choose **Name changed**
 to pause joining and request another review, then use `/linktracker` if the URL changed.

@@ -4,6 +4,7 @@ from models.match import ActiveMatch, TeamSide
 from models.queue import QueuedPlayer
 from models.ranks import Rank
 from services.embeds import team_vote_embed, winner_vote_embed
+from services.scrim_channels import format_team_list
 from services.team_formation import (
     choose_team_side,
     fill_remaining_slots,
@@ -49,3 +50,10 @@ class SideTests(unittest.TestCase):
         fill_remaining_slots(m)
         self.assertEqual(m.team_blue, m.players[:3])
         self.assertCountEqual(m.team_orange, m.players[3:])
+
+    def test_team_locked_summary_displays_average_mmr(self):
+        team = [QueuedPlayer(1, "a", Rank.A, scrim_mmr=1000),
+                QueuedPlayer(2, "b", Rank.B, scrim_mmr=1200)]
+        summary = format_team_list(team, "Orange")
+        self.assertIn("Average: 1,100 MMR", summary)
+        self.assertNotIn("Total:", summary)

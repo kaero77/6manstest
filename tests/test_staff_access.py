@@ -7,8 +7,8 @@ import discord
 
 from cogs.scrim import ScrimCog
 from models.guild_store import GuildStore
-from services.staff_access import StaffAccess
 from services.scrim_channels import build_team_voice_overwrites
+from services.staff_access import StaffAccess
 
 
 class StaffAccessTests(unittest.IsolatedAsyncioTestCase):

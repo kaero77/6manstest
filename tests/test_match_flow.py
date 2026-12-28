@@ -9,7 +9,7 @@ import discord
 
 from cogs.scrim import ScrimCog
 from models.guild_store import GuildStore
-from models.match import ActiveMatch, MatchState, TeamSide
+from models.match import ActiveMatch, MatchState
 from models.match_history import MatchHistoryStore
 from models.player_store import PlayerStore
 from models.ranks import Rank

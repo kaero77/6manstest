@@ -29,6 +29,7 @@ class PlayerProfile:
     checked_mmr: int | None = None
     scrim_mmr: int | None = None
     mmr_by_rank: dict[str, int] = field(default_factory=dict)
+    retired_rank_mmr: dict[str, int] = field(default_factory=dict)
     rank_checked_at: str | None = None
     games_played: int = 0
     wins: int = 0
@@ -69,7 +70,7 @@ class PlayerProfile:
             return self.scrim_mmr
         if self.checked_mmr is not None:
             return self.checked_mmr
-        if self.rank in {Rank.E, Rank.D, Rank.C, Rank.B, Rank.A}:
+        if self.rank in {Rank.UNIVERSAL, Rank.D, Rank.C, Rank.B, Rank.A}:
             return RANK_MMR[self.rank]
         return 0
 
@@ -87,6 +88,7 @@ class PlayerProfile:
             "checked_mmr": self.checked_mmr,
             "scrim_mmr": self.scrim_mmr,
             "mmr_by_rank": self.mmr_by_rank,
+            "retired_rank_mmr": self.retired_rank_mmr,
             "rank_checked_at": self.rank_checked_at,
             "games_played": self.games_played,
             "wins": self.wins,
@@ -119,14 +121,27 @@ class PlayerProfile:
     @classmethod
     def from_dict(cls, user_id: int, data: dict) -> "PlayerProfile":
         rank_raw = data.get("rank")
+        raw_mmr_by_rank = data.get("mmr_by_rank", {})
+        retired_rank_mmr = {str(k): int(v) for k, v in data.get("retired_rank_mmr", {}).items()}
+        if isinstance(raw_mmr_by_rank, dict) and "E" in raw_mmr_by_rank:
+            retired_rank_mmr["E"] = int(raw_mmr_by_rank["E"])
+        legacy_e_rank = rank_raw == "E"
+        if legacy_e_rank:
+            retired_rank_mmr.setdefault("E", int(data.get("scrim_mmr") or data.get("checked_mmr") or 1000))
+            retired_rank_mmr.setdefault("E_peak_mmr", int(data.get("peak_mmr", 0)))
+            retired_rank_mmr.setdefault("E_season_peak_mmr", int(data.get("season_peak_mmr", 0)))
+            retired_rank_mmr.setdefault("E_season_delta", int(data.get("season_mmr_delta", 0)))
+            rank_raw = Rank.UNIVERSAL.value
+        allowed_ranks = {rank.value for rank in Rank}
         profile = cls(
             user_id=user_id,
             rank=Rank(rank_raw) if rank_raw else None,
             rank_checked=data.get("rank_checked", False),
             checked_mmr=data.get("checked_mmr"),
             scrim_mmr=data.get("scrim_mmr"),
-            mmr_by_rank={str(k): max(0, int(v)) for k, v in data.get("mmr_by_rank", {}).items()
-                         if str(k) in {r.value for r in Rank}},
+            mmr_by_rank={str(k): (int(v) if str(k) == Rank.UNIVERSAL.value else max(0, int(v)))
+                         for k, v in raw_mmr_by_rank.items() if str(k) in allowed_ranks and str(k) != "E"},
+            retired_rank_mmr=retired_rank_mmr,
             rank_checked_at=data.get("rank_checked_at"),
             games_played=data.get("games_played", 0),
             wins=data.get("wins", 0),
@@ -156,6 +171,19 @@ class PlayerProfile:
             tracker_2v2_mmr=data.get("tracker_2v2_mmr"),
             trial_votes={int(uid) for uid in data.get("trial_votes", [])},
         )
+        if legacy_e_rank:
+            # Existing E players move to the open queue at zero; their old value
+            # is retained as historical data and never affects Universal MMR.
+            profile.mmr_by_rank[Rank.UNIVERSAL.value] = 0
+            profile.scrim_mmr = 0
+            profile.checked_mmr = None
+            profile.rank_checked = False
+            profile.rank_checked_at = None
+            profile.peak_mmr = 0
+            profile.season_peak_mmr = 0
+            profile.season_mmr_delta = 0
+        elif profile.rank == Rank.UNIVERSAL:
+            profile.mmr_by_rank.setdefault(Rank.UNIVERSAL.value, 0)
         # Preserve the legacy S/X seed values once, then keep those classifications
         # independent from future MMR changes.
         if profile.rank in {Rank.S, Rank.X} and profile.scrim_mmr is None and profile.checked_mmr is None:
@@ -189,6 +217,11 @@ class PlayerStore:
             raise TypeError(f"Player data at {self.path} must be a JSON object; preserve it and restore a backup")
         metadata = data.get("_meta", {})
         self._active_season_key = metadata.get("active_season_key") if isinstance(metadata, dict) else None
+        legacy_e_data = any(
+            isinstance(profile, dict)
+            and (profile.get("rank") == "E" or "E" in profile.get("mmr_by_rank", {}))
+            for uid, profile in data.items() if uid != "_meta"
+        )
         self._players = {
             int(uid): PlayerProfile.from_dict(int(uid), profile)
             for uid, profile in data.items()
@@ -199,7 +232,7 @@ class PlayerStore:
             # saved, calendar changes no longer select or reset the season.
             existing_keys = [p.season_key for p in self._players.values() if p.season_key]
             self._active_season_key = max(existing_keys, default=current_season_key())
-            migrated = False
+            migrated = legacy_e_data
             for profile in self._players.values():
                 if profile.season_key is None or profile.season_key == self._active_season_key:
                     continue
@@ -213,6 +246,10 @@ class PlayerStore:
                 migrated = True
             if migrated:
                 self._save()
+        elif legacy_e_data:
+            # Persist the one-time E -> Universal conversion even when season
+            # metadata already exists.
+            self._save()
 
     def _save(self) -> None:
         payload = {str(uid): p.to_dict() for uid, p in self._players.items()}
@@ -271,7 +308,7 @@ class PlayerStore:
         if staff == uid or not 1 <= len(name) <= 64 or not name.isprintable() or not 0 <= mmr <= 3000:
             raise ValueError("Another staff member must verify a valid name and current 2v2 MMR.")
         place = (not profile.tracker_url and not profile.rank_checked
-                 and profile.rank in (None, Rank.E) and not profile.career_games and not profile.games_played)
+                 and profile.rank in (None, Rank.UNIVERSAL) and not profile.career_games and not profile.games_played)
         previous = deepcopy(profile.__dict__)
         profile.tracker_url = link
         profile.pending_tracker_url = None
@@ -296,13 +333,16 @@ class PlayerStore:
     def rank_check(self, user_id: int, mmr: int, rank: Rank) -> PlayerProfile:
         profile = self.get(user_id)
         self._ensure_season(profile)
-        profile.rank_checked = True
-        profile.checked_mmr = mmr
-        profile.scrim_mmr = mmr
-        profile.mmr_by_rank[rank.value] = max(0, int(mmr))
-        profile.rank_checked_at = datetime.now(UTC).isoformat()
+        profile.rank_checked = rank != Rank.UNIVERSAL
+        profile.checked_mmr = mmr if rank != Rank.UNIVERSAL else None
+        profile.scrim_mmr = mmr if rank != Rank.UNIVERSAL else 0
+        profile.mmr_by_rank[rank.value] = max(0, int(mmr)) if rank != Rank.UNIVERSAL else 0
+        profile.rank_checked_at = datetime.now(UTC).isoformat() if rank != Rank.UNIVERSAL else None
         profile.rank = rank
-        if rank is not None:
+        if rank == Rank.UNIVERSAL:
+            profile.mmr_by_rank.setdefault(Rank.UNIVERSAL.value, 0)
+            profile.scrim_mmr = profile.mmr_by_rank[Rank.UNIVERSAL.value]
+        if rank != Rank.UNIVERSAL:
             profile.mmr_by_rank[rank.value] = max(0, int(mmr))
         self._track_peaks(profile)
         profile.games_played = 0
@@ -328,6 +368,9 @@ class PlayerStore:
         if rank in {Rank.S, Rank.X} and profile.scrim_mmr is None:
             profile.scrim_mmr = current_mmr
         profile.rank = rank
+        if rank == Rank.UNIVERSAL:
+            profile.mmr_by_rank.setdefault(Rank.UNIVERSAL.value, 0)
+            profile.scrim_mmr = profile.mmr_by_rank[Rank.UNIVERSAL.value]
         if rank is None:
             profile.rank_checked = False
             profile.checked_mmr = None
@@ -350,7 +393,7 @@ class PlayerStore:
         profile = self.get(user_id)
         self._ensure_season(profile)
         before_mmr = profile.effective_mmr
-        profile.scrim_mmr = max(0, before_mmr + delta)
+        profile.scrim_mmr = before_mmr + delta if profile.rank == Rank.UNIVERSAL else max(0, before_mmr + delta)
         if profile.rank is not None:
             profile.mmr_by_rank[profile.rank.value] = profile.scrim_mmr
         self._track_peaks(profile)
@@ -447,7 +490,7 @@ class PlayerStore:
             profile.career_losses += 1
             profile.season_losses += 1
             profile.current_streak = profile.current_streak - 1 if profile.current_streak < 0 else -1
-            after_mmr = max(0, before_mmr - delta)
+            after_mmr = before_mmr - delta if active_rank == Rank.UNIVERSAL else max(0, before_mmr - delta)
         profile.best_win_streak = max(profile.best_win_streak, profile.current_streak)
         if active_rank is not None:
             profile.mmr_by_rank[active_rank.value] = after_mmr
@@ -464,7 +507,7 @@ class PlayerStore:
         profile = self.get(user_id)
         self._ensure_season(profile)
         before_mmr = profile.effective_mmr
-        profile.scrim_mmr = max(0, int(mmr))
+        profile.scrim_mmr = int(mmr) if profile.rank == Rank.UNIVERSAL else max(0, int(mmr))
         if profile.rank is not None:
             profile.mmr_by_rank[profile.rank.value] = profile.scrim_mmr
         self._track_peaks(profile)
@@ -611,6 +654,7 @@ class PlayerStore:
             "rank": profile.rank.value if profile.rank else None,
             "scrim_mmr": profile.effective_mmr,
             "mmr_by_rank": dict(profile.mmr_by_rank),
+            "retired_rank_mmr": dict(profile.retired_rank_mmr),
             "games_played": profile.games_played,
             "wins": profile.wins,
             "losses": profile.losses,
@@ -634,8 +678,10 @@ class PlayerStore:
     def restore_snapshot(self, user_id: int, snapshot: dict) -> PlayerProfile:
         profile = self.get(user_id)
         profile.rank = Rank(snapshot["rank"]) if snapshot.get("rank") else None
-        profile.scrim_mmr = max(0, int(snapshot["scrim_mmr"]))
-        profile.mmr_by_rank = {str(k): max(0, int(v)) for k, v in snapshot.get("mmr_by_rank", {}).items()}
+        profile.scrim_mmr = int(snapshot["scrim_mmr"]) if snapshot.get("rank") == Rank.UNIVERSAL.value else max(0, int(snapshot["scrim_mmr"]))
+        profile.mmr_by_rank = {str(k): (int(v) if str(k) == Rank.UNIVERSAL.value else max(0, int(v)))
+                               for k, v in snapshot.get("mmr_by_rank", {}).items()}
+        profile.retired_rank_mmr = {str(k): int(v) for k, v in snapshot.get("retired_rank_mmr", {}).items()}
         if profile.rank is not None and profile.rank.value not in profile.mmr_by_rank:
             profile.mmr_by_rank[profile.rank.value] = profile.scrim_mmr
         profile.games_played = int(snapshot.get("games_played", profile.games_played))

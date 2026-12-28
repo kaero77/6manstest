@@ -14,7 +14,7 @@ COLOR_CHARCOAL = 0x2B2D31
 COLOR_CRIMSON = 0xED4245
 COLOR_ORANGE = 0xF39C12
 RANK_COLORS = {
-    "E": 0x5865F2,
+    "UNIVERSAL": 0x5865F2,
     "D": 0x3498DB,
     "C": 0x57F287,
     "B": 0xFEE75C,
@@ -286,12 +286,12 @@ def build_match_results_embeds(
         for player in players:
             profile = store.get(player.user_id)
             before = pre_mmr[player.user_id]
-            after = profile.effective_mmr
+            after = profile.mmr_for_rank(player.rank)
             delta = after - before
             direction = f"+{delta}" if delta >= 0 else str(delta)
             rank = profile.rank.value if profile.rank else "?"
             lines.append(
-                f"<@{player.user_id}>  ·  Rank {rank}  ·  **{after} MMR** ({direction})  ·  "
+                f"<@{player.user_id}>  ·  Rank {rank}  ·  **{after:,} {player.rank.value.title()} MMR** ({direction})  ·  "
                 f"**{profile.wins}W–{profile.losses}L**"
             )
         return "\n".join(lines) or f"No {label.lower()} players."

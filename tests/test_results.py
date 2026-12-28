@@ -47,6 +47,21 @@ class Results(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.m.winner_votes)
         self.cog._finalize_match_winner.assert_not_awaited()
 
+    async def test_dispute_pings_configured_moderator_role_in_queue(self):
+        self.i.user.id = 1
+        lobby = MagicMock(spec=discord.TextChannel)
+        lobby.id = 10
+        lobby.send = AsyncMock()
+        role = MagicMock()
+        role.mention = "<@&1331304923081605252>"
+        self.i.guild.get_channel.return_value = lobby
+        self.i.guild.get_role.return_value = role
+        await self.cog.handle_dispute(self.i, "game")
+        self.assertIn("<@&1331304923081605252>", lobby.send.await_args.kwargs["content"])
+        mentions = lobby.send.await_args.kwargs["allowed_mentions"]
+        self.assertEqual(mentions.roles[0].id, 1331304923081605252)
+        self.assertFalse(mentions.users)
+
     async def test_one_ballot_per_player_can_change_before_majority(self):
         for uid in (0, 1, 2, 2):
             self.i.user.id = uid
@@ -129,13 +144,13 @@ class Results(unittest.IsolatedAsyncioTestCase):
 
     async def test_history_uses_applied_loss_at_zero(self):
         self.prepare_game()
-        self.cog.store.rank_check(1, 2, Rank.E)
-        self.m.players[1].rank = Rank.E
-        self.m.players[1].scrim_mmr = 2
+        self.cog.store.rank_check(1, 0, Rank.UNIVERSAL)
+        self.m.players[1].rank = Rank.UNIVERSAL
+        self.m.players[1].scrim_mmr = 0
         await self.cog._finalize_match_winner(self.i.guild, self.m, TeamSide.BLUE)
         rows = self.cog.match_history.get_result("game")["players"]
-        self.assertEqual(next(r for r in rows if r["user_id"] == 1)["delta"], 2)
-        self.assertEqual(self.cog.store.get(1).mmr_for_rank(Rank.E), 0)
+        self.assertEqual(next(r for r in rows if r["user_id"] == 1)["delta"], 7)
+        self.assertEqual(self.cog.store.get(1).mmr_for_rank(Rank.UNIVERSAL), -7)
 
     async def test_existing_correct_tier_is_retained(self):
         member = self.i.guild.get_member.return_value
@@ -173,6 +188,33 @@ class Results(unittest.IsolatedAsyncioTestCase):
         await confirmation.confirm.callback(self.i)
         self.cog._finalize_match_winner.assert_not_awaited()
         self.assertIn("already ended", self.i.response.edit_message.await_args.kwargs["content"])
+
+    async def test_force_end_confirmation_works_when_queue_is_not_global_bot_channel(self):
+        self.i.channel_id = 10
+        self.i.guild.owner_id = self.i.user.id = 7
+        self.cog.config.bot_channel_id = 999
+        await self.cog.force_end.callback(self.cog, self.i, MagicMock(value="blue"))
+        confirmation = self.i.response.send_message.await_args.kwargs["view"]
+        await confirmation.confirm.callback(self.i)
+        self.cog._finalize_match_winner.assert_awaited_once_with(
+            self.i.guild, self.m, TeamSide.BLUE, forced=True
+        )
+
+    async def test_series_winner_embed_is_last_queue_chat_message(self):
+        from unittest.mock import patch
+        self.prepare_game()
+        lobby = MagicMock(spec=discord.TextChannel)
+        lobby.id = self.m.lobby_channel_id
+        lobby.send = AsyncMock()
+        self.i.guild.get_channel.return_value = lobby
+        pre_mmr = {player.user_id: 1800 for player in self.m.players}
+        with patch.object(self.cog, "_record_result", return_value=(
+            pre_mmr, ["promotion notice"], ["demotion notice"], ["trial notice"], set()
+        )):
+            await self.cog._finalize_match_winner(self.i.guild, self.m, TeamSide.BLUE)
+        self.assertGreaterEqual(lobby.send.await_count, 2)
+        self.assertIn("promotion notice", lobby.send.await_args_list[-2].kwargs["content"])
+        self.assertIn("Series Complete", lobby.send.await_args_list[-1].kwargs["embeds"][0].title)
 
     async def prepare_revert(self):
         self.prepare_game()
@@ -285,14 +327,14 @@ class Results(unittest.IsolatedAsyncioTestCase):
         self.i.response.defer = AsyncMock()
         self.i.followup.send = AsyncMock()
         self.cog._apply_rank_role = AsyncMock()
-        self.cog.store.rank_check(4, 1149, Rank.E)
-        self.m.players[4].rank = Rank.E
-        self.m.players[4].scrim_mmr = 1149
+        self.cog.store.rank_check(4, 1449, Rank.C)
+        self.m.players[4].rank = Rank.C
+        self.m.players[4].scrim_mmr = 1449
         before = self.cog.store.snapshot(4)
         await self.cog._finalize_match_winner(self.i.guild, self.m, TeamSide.BLUE)
         promoted = PlayerStore(self.cog.store.path).get(4)
-        self.assertEqual(promoted.rank, Rank.D)
-        self.assertEqual(promoted.season_mmr_delta, -49)
+        self.assertEqual(promoted.rank, Rank.B)
+        self.assertEqual(promoted.season_mmr_delta, 101)
         self.assertEqual(promoted.best_win_streak, 1)
         await self.cog.revertmatch.callback(self.cog, self.i, "game")
         self.assertEqual(PlayerStore(self.cog.store.path).snapshot(4), before)

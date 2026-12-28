@@ -8,9 +8,9 @@ import discord
 from cogs.scrim import ScrimCog
 from models.guild_store import GuildStore
 from models.player_store import PlayerStore
-from views.tracker import TrackerReview
 from models.ranks import Rank
 from services.tracker import tracker_key, tracker_url
+from views.tracker import TrackerReview
 
 BASE = "https://rocketleague.tracker.network/rocket-league/profile/"
 
@@ -194,7 +194,7 @@ class VerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.cog.store.get(1).tracker_2v2_mmr, 1620)
 
     async def test_popup_approval_and_double_click(self):
-        action, modal, view = await self.open_popup()
+        action, modal, _view = await self.open_popup()
         await modal.on_submit(action)
         profile = PlayerStore(self.path).get(1)
         self.assertEqual((profile.rl_name, profile.tracker_2v2_mmr), ("Example", 1620))

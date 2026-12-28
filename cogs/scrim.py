@@ -31,6 +31,7 @@ from models.ranks import (
     mmr_to_rank,
     next_rank,
     prev_rank,
+    queue_rank_choices,
     rank_choices,
 )
 from models.seasons import (
@@ -40,7 +41,6 @@ from models.seasons import (
     season_values,
 )
 from services.channel_policy import send_to_allowed_channel
-from services.staff_access import StaffAccess
 from services.embeds import (
     apply_branding,
     build_match_results_embeds,
@@ -61,6 +61,7 @@ from services.scrim_channels import (
     sanitize_channel_name,
 )
 from services.setup_validation import validate_guild_setup
+from services.staff_access import StaffAccess
 from services.team_formation import (
     draft_pick,
 )
@@ -289,11 +290,21 @@ class ScrimCog(commands.Cog):
     def _make_queued_player(self, user: discord.User | discord.Member,
                             queue_rank: Rank | None = None) -> QueuedPlayer | None:
         profile = self.store.get(user.id)
+        queue_rank = queue_rank or profile.rank
+        if queue_rank is None:
+            return None
+        order = [Rank.UNIVERSAL, Rank.D, Rank.C, Rank.B, Rank.A, Rank.X, Rank.S]
+        if queue_rank == Rank.UNIVERSAL:
+            return QueuedPlayer(
+                user_id=user.id,
+                display_name=user.display_name,
+                rank=Rank.UNIVERSAL,
+                scrim_mmr=profile.mmr_for_rank(Rank.UNIVERSAL),
+            )
         if profile.rank is None:
             return None
-        queue_rank = queue_rank or profile.rank
-        order = [Rank.E, Rank.D, Rank.C, Rank.B, Rank.A, Rank.X, Rank.S]
-        if queue_rank not in order or profile.rank not in order or order.index(profile.rank) - order.index(queue_rank) not in (0, 1):
+        if (profile.rank not in order or queue_rank not in order
+                or order.index(profile.rank) - order.index(queue_rank) not in (0, 1)):
             return None
         return QueuedPlayer(
             user_id=user.id,
@@ -314,7 +325,8 @@ class ScrimCog(commands.Cog):
         if role and isinstance(role.name, str):
             label = re.search(r"\brank[\s_-]*([A-ESX])\b", role.name, re.IGNORECASE)
             if label:
-                return Rank(label.group(1).upper())
+                value = label.group(1).upper()
+                return Rank.UNIVERSAL if value == "E" else Rank(value)
         return None
 
     async def _apply_rank_role(self, member: discord.Member, rank: Rank | None) -> None:
@@ -790,14 +802,20 @@ class ScrimCog(commands.Cog):
             if role:
                 label = re.search(r"\brank[\s_-]*([A-ESX])\b", role.name, re.IGNORECASE)
                 if label:
-                    return label.group(1).upper()
+                    value = label.group(1).upper()
+                    return "U" if value == "E" else value
                 if role.name.strip().upper() in {rank.value for rank in Rank}:
-                    return role.name.strip().upper()
+                    value = role.name.strip().upper()
+                    return "U" if value == Rank.UNIVERSAL.value else value
         label = re.search(r"(?:^|-)rank-?([a-esx])(?:-|$)", match.channel_prefix, re.IGNORECASE)
         if label:
-            return label.group(1).upper()
+            value = label.group(1).upper()
+            return "U" if value == "E" else value
         ranks = {player.rank.value for player in match.players}
-        return ranks.pop() if len(ranks) == 1 else "Q"
+        if len(ranks) == 1:
+            value = ranks.pop()
+            return "U" if value == Rank.UNIVERSAL.value else value
+        return "Q"
 
     def _reserve_match_code(self, guild: discord.Guild, match: ActiveMatch) -> None:
         # Keep selection and reservation synchronous across all queues on this bot.
@@ -1131,13 +1149,6 @@ class ScrimCog(commands.Cog):
             logger.warning("Result channel unavailable for %s", match.match_id)
             return fallback
         try:
-            try:
-                await send_to_allowed_channel(lobby, match.lobby_channel_id, embeds=result_embeds)
-            except discord.HTTPException:
-                logger.exception("Could not publish result embed for %s", match.match_id)
-                await send_to_allowed_channel(lobby, match.lobby_channel_id, fallback)
-                return fallback
-
             notices = []
             if promotions:
                 notices.append("**Auto-promotions:**\n" + "\n".join(promotions))
@@ -1149,6 +1160,13 @@ class ScrimCog(commands.Cog):
                 notices.append("\n".join(role_notifications))
             if notices:
                 await send_to_allowed_channel(lobby, match.lobby_channel_id, "\n".join(notices))
+            # Keep the final series result as the newest message in queue chat.
+            try:
+                await send_to_allowed_channel(lobby, match.lobby_channel_id, embeds=result_embeds)
+            except discord.HTTPException:
+                logger.exception("Could not publish result embed for %s", match.match_id)
+                await send_to_allowed_channel(lobby, match.lobby_channel_id, fallback)
+                return fallback
             return f"{summary} Results posted in the queue channel."
         except discord.HTTPException:
             logger.exception("Discord announcement failed after saving %s", match.match_id)
@@ -1268,9 +1286,9 @@ class ScrimCog(commands.Cog):
             await interaction.response.send_message("You already have a rank assigned.", ephemeral=True)
             return
 
-        self.store.set_rank(interaction.user.id, Rank.E)
+        self.store.set_rank(interaction.user.id, Rank.UNIVERSAL)
         await interaction.response.send_message(
-            "\u2705 Registered! Your rank is **E**. Play matches to earn MMR and rank up.",
+            "\u2705 Registered for the **Universal** queue at 0 MMR. Every rank can play here; your other rank MMR stays separate.",
             ephemeral=True,
         )
 
@@ -1662,10 +1680,18 @@ class ScrimCog(commands.Cog):
             logger.exception("Could not close disputed vote %s", match_id)
         lobby = interaction.guild.get_channel(match.lobby_channel_id)
         if lobby:
+            moderator_role = interaction.guild.get_role(1331304923081605252)
+            role_mention = moderator_role.mention if moderator_role else "<@&1331304923081605252>"
             await send_to_allowed_channel(
                 lobby,
                 match.lobby_channel_id,
-                f"Staff review requested for match {match_id} in <#{match.text_channel_id}>.",
+                f"{role_mention} — Match {match_id} was disputed by <@{interaction.user.id}>. "
+                f"Voting is paused; please review <#{match.text_channel_id}>.",
+                allowed_mentions=discord.AllowedMentions(
+                    roles=[discord.Object(id=1331304923081605252)],
+                    users=False,
+                    everyone=False,
+                ),
             )
 
     async def handle_winner_vote(
@@ -2701,7 +2727,7 @@ class ScrimCog(commands.Cog):
         if action == "force_end":
             match_id = payload.get("match_id")
             match = self.channels.get_match(match_id)
-            if match is None or match.lobby_channel_id != self.config.bot_channel_id:
+            if match is None:
                 await interaction.response.edit_message(content="That scrim already ended.", view=None)
                 return
             if match.state in (MatchState.SAVE_FAILED, MatchState.FINALIZING, MatchState.ACTIVE):
@@ -2869,12 +2895,34 @@ class ScrimCog(commands.Cog):
             f"Assigned {player.mention} the **Rank {rank_enum.value}** classification ({rule}); current MMR is {profile.effective_mmr}."
         )
 
-    @app_commands.command(name="removerank", description="Remove a player's rank (admin)")
+    @app_commands.command(name="removerank", description="Remove one selected rank from a player (admin)")
+    @app_commands.choices(rank=[
+        app_commands.Choice(name=rank.value.title(), value=rank.value)
+        for rank in (Rank.UNIVERSAL, Rank.D, Rank.C, Rank.B, Rank.A, Rank.X, Rank.S)
+    ])
     @app_commands.default_permissions(manage_guild=True)
-    async def remove_rank(self, interaction: discord.Interaction, player: discord.Member) -> None:
-        self.store.set_rank(player.id, None)
-        await self._apply_rank_role(player, None)
-        await interaction.response.send_message(f"Removed rank from <@{player.id}>.")
+    async def remove_rank(
+        self, interaction: discord.Interaction, player: discord.Member, rank: app_commands.Choice[str]
+    ) -> None:
+        if not is_owner_or_manager(interaction):
+            await interaction.response.send_message("You need Manage Server permission to remove a rank.", ephemeral=True)
+            return
+        selected_rank = Rank(rank.value)
+        role_id = self.guild_store.get_rank_role(interaction.guild.id, selected_rank)
+        role = interaction.guild.get_role(role_id) if role_id else None
+        if role and role in player.roles:
+            try:
+                await player.remove_roles(role, reason=f"Rank {selected_rank.value} removed by staff")
+            except discord.HTTPException:
+                await interaction.response.send_message(
+                    "Could not remove that rank role. Check the bot's role position and permissions.", ephemeral=True
+                )
+                return
+        if self.store.get_rank(player.id) == selected_rank:
+            self.store.set_rank(player.id, None)
+        await interaction.response.send_message(
+            f"Removed Rank {selected_rank.value} from <@{player.id}>. Other rank roles and queue MMR were kept."
+        )
 
     @app_commands.command(name="resetrankcheck", description="Reset a player's rank check (admin)")
     @app_commands.default_permissions(manage_guild=True)
@@ -3017,7 +3065,7 @@ class ScrimCog(commands.Cog):
         await interaction.response.send_message(f"Scrim channels will be created under {category.mention}.", ephemeral=True)
 
     @setup.command(name="rankrole", description="Link a Discord role to a rank tier")
-    @app_commands.choices(rank=[app_commands.Choice(name=r[0], value=r[1]) for r in rank_choices()])
+    @app_commands.choices(rank=[app_commands.Choice(name=r[0], value=r[1]) for r in queue_rank_choices()])
     @app_commands.default_permissions(manage_guild=True)
     async def setup_rank_role(self, interaction: discord.Interaction, rank: app_commands.Choice[str], role: discord.Role) -> None:
         if self.guild_store.staff_role(interaction.guild.id) == role.id:
@@ -3027,7 +3075,7 @@ class ScrimCog(commands.Cog):
         await interaction.response.send_message(f"Rank {rank.value} -> {role.mention}.", ephemeral=True)
 
     @setup.command(name="removerankrole", description="Unlink the Discord role for a rank tier")
-    @app_commands.choices(rank=[app_commands.Choice(name=r[0], value=r[1]) for r in rank_choices()])
+    @app_commands.choices(rank=[app_commands.Choice(name=r[0], value=r[1]) for r in queue_rank_choices()])
     @app_commands.default_permissions(manage_guild=True)
     async def setup_remove_rank_role(self, interaction: discord.Interaction, rank: app_commands.Choice[str]) -> None:
         self.guild_store.remove_rank_role(interaction.guild.id, Rank(rank.value))

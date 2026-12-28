@@ -241,7 +241,7 @@ class LeaderboardCog(commands.Cog):
     @app_commands.describe(rank="Filter by rank (optional)")
     @app_commands.choices(rank=[
         app_commands.Choice(name=r.value, value=r.value) for r in [
-            Rank.E, Rank.D, Rank.C, Rank.B, Rank.A
+            Rank.UNIVERSAL, Rank.D, Rank.C, Rank.B, Rank.A
         ]
     ])
     async def leaderboard(
