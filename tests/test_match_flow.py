@@ -255,6 +255,9 @@ class MatchFlow(IsolatedAsyncioTestCase):
             await result.orange_won.callback(last_click)
             result = last_click.response.edit_message.await_args.kwargs["view"]
         self.assertIsNone(result)
+        locked = last_click.response.edit_message.await_args.kwargs["embed"]
+        self.assertIn("Saving result", locked.title)
+        self.assertIn(f"<#{match.lobby_channel_id}>", locked.description)
         self.assertEqual(match.state, MatchState.DONE)
         self.assertFalse(self.cog._timeout_tasks)
         self.assertFalse(self.cog.channels.all_active_matches())
@@ -274,9 +277,17 @@ class MatchFlow(IsolatedAsyncioTestCase):
         self.assertTrue(saved["played_at"])
         self.assertTrue(all("post_mmr" in row for row in saved["players"]))
         self.assertEqual(saved["winner_side"], "orange")
-        receipt = next(c.kwargs for c in self.queue.send.await_args_list if "embeds" in c.kwargs)
+        upload, announcement = self.queue.send.await_args_list[-2:]
+        self.assertIn("embeds", announcement.kwargs)
+        self.assertNotIn("view", announcement.kwargs)
+        receipt = upload.kwargs
+        self.assertNotIn("embeds", receipt)
         self.assertIn("Orange team", receipt["content"])
         self.assertEqual(receipt["view"].children[0].item.custom_id, f"series:replays:{match.match_id}")
+        self.assertEqual({u.id for u in receipt["allowed_mentions"].users},
+                         {p.user_id for p in match.team_orange})
+        for player in match.players:
+            self.assertEqual(f"<@{player.user_id}>" in receipt["content"], player in match.team_orange)
         exported = {p["discord_id"]: p for p in self.archive.oldest()["players"]}
         self.assertEqual(exported["1"]["discord_name"], "Updated name")
         self.assertEqual(exported["1"]["rl_name"], "Example")
@@ -354,18 +365,19 @@ class MatchFlow(IsolatedAsyncioTestCase):
         result = self.chat.send.await_args.kwargs["view"]
         self.queue.send.reset_mock()
         error = discord.Forbidden(Mock(status=403, reason="denied"), "embeds")
-        self.queue.send.side_effect = [error, None]
+        self.queue.send.side_effect = [None, error, None]
         with self.assertLogs(level="ERROR"):
             for m in self.members[:4]:
                 last_click = self.click(m, self.chat)
                 await result.blue_won.callback(last_click)
                 result = last_click.response.edit_message.await_args.kwargs["view"]
         self.assertIn("/matchhistory", self.queue.send.await_args.kwargs["content"])
-        self.assertIn("Blue team", self.queue.send.await_args.kwargs["content"])
-        self.assertEqual(self.queue.send.await_args.kwargs["view"].children[0].mid, match.match_id)
+        prompt = self.queue.send.await_args_list[0].kwargs
+        self.assertIn("Blue team", prompt["content"])
+        self.assertEqual(prompt["view"].children[0].mid, match.match_id)
         self.assertIn(match.match_id, self.queue.send.await_args.kwargs["content"])
         self.assertEqual(len(self.cog.match_history.recent_results()), 1)
-        self.assertEqual(self.queue.send.await_count, 2)
+        self.assertEqual(self.queue.send.await_count, 3)
         self.assertFalse(self.cog.channels.all_active_matches())
 
     async def test_captains_draft_rejects_out_of_turn_and_completes(self):

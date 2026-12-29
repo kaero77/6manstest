@@ -73,8 +73,9 @@ transfer method before sharing. Existing files are never overwritten.
 
 ## Replay collection
 
-After a series finishes, the queue result asks the winning team to upload.
-Any participant can use **Upload replays** on that message in the enabled
+After saving the result and closing the match, the bot tags the winning players
+in a replay request, then posts the result without waiting for files.
+Any participant can use **Upload replays** on the request in the enabled
 queue channel. Upload original .replay files directly through the Discord form.
 The bot accepts up to five unique files per series, each up to 20 MiB, subject
 to Discord account and server limits. The name and header checks are preliminary.

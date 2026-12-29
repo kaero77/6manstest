@@ -200,21 +200,31 @@ class Results(unittest.IsolatedAsyncioTestCase):
             self.i.guild, self.m, TeamSide.BLUE, forced=True
         )
 
-    async def test_series_winner_embed_is_last_queue_chat_message(self):
+    async def test_queue_posts_replay_prompt_then_result_after_cleanup(self):
         from unittest.mock import patch
         self.prepare_game()
         lobby = MagicMock(spec=discord.TextChannel)
         lobby.id = self.m.lobby_channel_id
-        lobby.send = AsyncMock()
+
+        async def check_finished(**kwargs):
+            self.assertEqual(self.m.state, MatchState.DONE)
+            self.assertIsNone(self.cog.channels.get_match(self.m.match_id))
+
+        lobby.send = AsyncMock(side_effect=check_finished)
         self.i.guild.get_channel.return_value = lobby
         pre_mmr = {player.user_id: 1800 for player in self.m.players}
         with patch.object(self.cog, "_record_result", return_value=(
             pre_mmr, ["promotion notice"], ["demotion notice"], ["trial notice"], set()
         )):
             await self.cog._finalize_match_winner(self.i.guild, self.m, TeamSide.BLUE)
-        self.assertGreaterEqual(lobby.send.await_count, 2)
-        self.assertIn("promotion notice", lobby.send.await_args_list[-2].kwargs["content"])
-        self.assertIn("Series Complete", lobby.send.await_args_list[-1].kwargs["embeds"][0].title)
+        self.assertGreaterEqual(lobby.send.await_count, 3)
+        self.assertIn("promotion notice", lobby.send.await_args_list[-3].kwargs["content"])
+        self.assertIn("Series Complete", lobby.send.await_args.kwargs["embeds"][0].title)
+        prompt = lobby.send.await_args_list[-2].kwargs
+        self.assertIn("Blue team", prompt["content"])
+        self.assertEqual(prompt["view"].children[0].mid, self.m.match_id)
+        self.assertEqual({u.id for u in prompt["allowed_mentions"].users},
+                         {p.user_id for p in self.m.team_blue})
 
     async def prepare_revert(self):
         self.prepare_game()

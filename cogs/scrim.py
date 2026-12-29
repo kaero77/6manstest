@@ -1172,15 +1172,26 @@ class ScrimCog(commands.Cog):
                 notices.append("\n".join(role_notifications))
             if notices:
                 await send_to_allowed_channel(lobby, match.lobby_channel_id, "\n".join(notices))
-            prompt = (f"**{label} team**, please upload the replays for series `{match.match_id}`. "
-                      "Any player in this series can help. Uploads are optional.")
+            winners = match.team_orange if winner == TeamSide.ORANGE else match.team_blue
+            mentions = " ".join(f"<@{player.user_id}>" for player in winners)
+            prompt = (f"## Upload replays | Series `{match.match_id}`\n"
+                      f"**Winning {label} team** {mentions}\n"
+                      "**You're responsible for uploading the series replays.** "
+                      "Only one player needs to upload the .replay files below. "
+                      "Any series participant can help. Uploads are optional.")
             try:
-                await send_to_allowed_channel(lobby, match.lobby_channel_id, prompt, embeds=result_embeds,
-                                              view=replay_view(match.match_id))
+                await send_to_allowed_channel(
+                    lobby, match.lobby_channel_id, prompt, view=replay_view(match.match_id),
+                    allowed_mentions=discord.AllowedMentions(
+                        users=[discord.Object(id=p.user_id) for p in winners], roles=False, everyone=False))
+            except discord.HTTPException:
+                logger.exception("Could not post replay request for %s", match.match_id)
+
+            try:
+                await send_to_allowed_channel(lobby, match.lobby_channel_id, embeds=result_embeds)
             except discord.HTTPException:
                 logger.exception("Could not publish result embed for %s", match.match_id)
-                await send_to_allowed_channel(lobby, match.lobby_channel_id, f"{fallback}\n{prompt}",
-                                              view=replay_view(match.match_id))
+                await send_to_allowed_channel(lobby, match.lobby_channel_id, fallback)
                 return fallback
             return f"{summary} Results posted in the queue channel."
         except discord.HTTPException:
