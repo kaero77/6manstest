@@ -230,6 +230,14 @@ to pause joining and request another review, then use `/linktracker` if the URL 
 Discord renames have no effect. The bot cannot detect unreported changes or automatically
 fetch live ratings. Duplicate checks cover matching profile URLs, not alternate accounts.
 
+## Optional replay uploads
+
+Orange creates the private match. After the series the winning team is responsible
+for replays. Any participant can help by selecting **Upload replays** on the
+queue result. Upload up to five original .replay files in Discord. The bot
+[stores them locally by series](RLESPORT.md#replay-collection). Website replay
+delivery is pending the file endpoint.
+
 ## Series archive and rlesport.gg
 
 See [setup and delivery contract](RLESPORT.md). SQLite retains the full history and the JSON buffer keeps ten recent series. External delivery is disabled by default.

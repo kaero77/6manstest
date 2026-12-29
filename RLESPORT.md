@@ -71,8 +71,26 @@ directory. It never uploads or queues anything. It skips pending links and
 profiles without clear guild approval history. Check the count and agree on a
 transfer method before sharing. Existing files are never overwritten.
 
-Replay uploads remain optional and deferred until the address and file format
-are agreed. Scores and game_winners stay null.
+## Replay collection
+
+After a series finishes, the queue result asks the winning team to upload.
+Any participant can use **Upload replays** on that message in the enabled
+queue channel. Upload original .replay files directly through the Discord form.
+The bot accepts up to five unique files per series, each up to 20 MiB, subject
+to Discord account and server limits. The name and header checks are preliminary.
+They cannot verify that the file belongs to the series.
+
+Files are private to the bot host under
+`data/replays/<guild_id>/<match_id>/<uploader_id>-<sha256>.replay`.
+The filename records the uploader and supports duplicate detection. No game
+number is inferred. Treat these files as untrusted and include the directory
+in backups. Reverting the result blocks further uploads. Existing files remain
+on disk for staff review.
+
+The results webhook receives no replay files. Website delivery requires Ryan's
+file endpoint, authentication, metadata fields and acknowledgment contract.
+When connecting it, skip reverted series and preserve the original test flag.
+Scores and game_winners stay null.
 
 ## Recovery and checks
 
