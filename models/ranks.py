@@ -34,7 +34,7 @@ RANK_RULES_TEXT = """**6 MANS RANKS**
 **1750-1849** - @Rank A
 **1550-1749** - @Rank B
 **1300-1549** - @Rank C
-**1100-1299** - @Rank D
+**0-1299** - @Rank D
 **Universal queue** - open to players of every rank; queue MMR starts at **0** and can go negative.
 
 **RLCS CLASSIFICATIONS**
@@ -78,9 +78,7 @@ def mmr_to_rank(mmr: int) -> Rank:
         return Rank.B
     if mmr >= RANK_MMR[Rank.C]:
         return Rank.C
-    if mmr >= RANK_MMR[Rank.D]:
-        return Rank.D
-    return Rank.UNIVERSAL
+    return Rank.D
 
 
 def next_rank(rank: Rank) -> Rank | None:

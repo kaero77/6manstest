@@ -11,10 +11,10 @@ Discord bot for organizing 6-man (3v3) scrims with a custom rank system (Univers
 | **A** | 1750–1849 MMR; RLCS: consistent Top 17 or one Top 12 |
 | **B** | 1550–1749 MMR; RLCS: consistent Top 32 or one Top 17 |
 | **C** | 1300–1549 MMR |
-| **D** | 1100–1299 MMR |
+| **D** | 0–1299 MMR |
 | **Universal** | Open queue for every rank; starts at 0 MMR and can go below zero |
 
-The Universal queue is open to players of every rank, including unranked players. Its rating starts at 0, can go negative, and is separate from every rank-specific rating. A player can join their assigned-rank queue or the queue one tier below; a match changes only the rating for the queue they played in. Their assigned rank and other queue ratings stay unchanged. For example, an A player in a B queue earns or loses B-queue MMR, while their A MMR is untouched. Old Rank E profiles migrate to Universal at 0 MMR on load; their former E value is retained as retired historical data and does not affect their new rating.
+The Universal queue is open to players of every rank, including unranked players. Its rating starts at 0, can go negative, and is separate from every rank-specific rating. A player can join their assigned-rank queue or the queue one tier below; a match changes only the rating for the queue they played in. Their assigned rank and other queue ratings stay unchanged. For example, an A player in a B queue earns or loses B-queue MMR, while their A MMR is untouched. Old Rank E profiles move to D with their earned MMR and historical statistics intact.
 
 For RLCS placements, “consistent” means meeting the placement in 3 of 6 events in the season. Subs, managers, and coaches do not count. These are the current placement rules and may be revised by staff in a future season.
 Use `/rules` in Discord to post the full rules embed.
@@ -221,7 +221,7 @@ The current setting applies to the last approval in this server. Pending correct
 do not restart the timer. A name change reported during the wait pauses queuing.
 Submit the current link after expiry to notify staff.
 First verification places unranked players using the configured rank thresholds;
-ratings below 1100 start in Universal. Reverification preserves competitive
+ratings below 1100 also start in D. Reverification preserves competitive
 progress. The displayed rating is a snapshot.
 
 Linked players confirm their Rocket League name on the first join at least 14 days after verification or their last confirmation. Choose **Name changed**

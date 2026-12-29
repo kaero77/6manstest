@@ -70,7 +70,9 @@ class GuildStore:
         raw_pings = data.get("ping_buttons", {})
         raw_rank_roles = {str(k): int(v) for k, v in data.get("rank_roles", {}).items()}
         if "E" in raw_rank_roles:
-            raw_rank_roles.setdefault(Rank.UNIVERSAL.value, raw_rank_roles["E"])
+            d_role = raw_rank_roles.setdefault(Rank.D.value, raw_rank_roles["E"])
+            raw_links = {cid: d_role if int(role) == raw_rank_roles["E"] else role
+                         for cid, role in raw_links.items()}
             raw_rank_roles.pop("E", None)
         return GuildConfig(
             rank_roles=raw_rank_roles,

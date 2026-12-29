@@ -326,7 +326,7 @@ class ScrimCog(commands.Cog):
             label = re.search(r"\brank[\s_-]*([A-ESX])\b", role.name, re.IGNORECASE)
             if label:
                 value = label.group(1).upper()
-                return Rank.UNIVERSAL if value == "E" else Rank(value)
+                return Rank.D if value == "E" else Rank(value)
         return None
 
     async def _apply_rank_role(self, member: discord.Member, rank: Rank | None) -> None:
@@ -803,14 +803,14 @@ class ScrimCog(commands.Cog):
                 label = re.search(r"\brank[\s_-]*([A-ESX])\b", role.name, re.IGNORECASE)
                 if label:
                     value = label.group(1).upper()
-                    return "U" if value == "E" else value
+                    return "D" if value == "E" else value
                 if role.name.strip().upper() in {rank.value for rank in Rank}:
                     value = role.name.strip().upper()
                     return "U" if value == Rank.UNIVERSAL.value else value
         label = re.search(r"(?:^|-)rank-?([a-esx])(?:-|$)", match.channel_prefix, re.IGNORECASE)
         if label:
             value = label.group(1).upper()
-            return "U" if value == "E" else value
+            return "D" if value == "E" else value
         ranks = {player.rank.value for player in match.players}
         if len(ranks) == 1:
             value = ranks.pop()
@@ -2317,7 +2317,7 @@ class ScrimCog(commands.Cog):
         self.store.set_mmr(player.id, mmr)
         profile = self.store.get(player.id)
         old_rank = profile.rank
-        new_rank = old_rank if old_rank in {Rank.S, Rank.X} else mmr_to_rank(mmr)
+        new_rank = old_rank if old_rank in {Rank.S, Rank.X, Rank.UNIVERSAL} else mmr_to_rank(mmr)
         if new_rank != old_rank:
             profile = self.store.set_rank(player.id, new_rank)
         self.store._save()
@@ -2350,7 +2350,7 @@ class ScrimCog(commands.Cog):
         self.store.adjust_mmr(player.id, amount)
         profile = self.store.get(player.id)
         old_rank = profile.rank
-        new_rank = old_rank if old_rank in {Rank.S, Rank.X} else mmr_to_rank(profile.effective_mmr)
+        new_rank = old_rank if old_rank in {Rank.S, Rank.X, Rank.UNIVERSAL} else mmr_to_rank(profile.effective_mmr)
         if new_rank != old_rank:
             profile = self.store.set_rank(player.id, new_rank)
         self.store._save()

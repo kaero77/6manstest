@@ -23,9 +23,9 @@ from models.ranks import (
 class RankCalculationTests(unittest.TestCase):
     def test_rank_boundaries(self):
         boundaries = (
-            (0, Rank.UNIVERSAL),
-            (-1, Rank.UNIVERSAL),
-            (1099, Rank.UNIVERSAL),
+            (0, Rank.D),
+            (-1, Rank.D),
+            (1099, Rank.D),
             (1100, Rank.D),
             (1299, Rank.D),
             (1300, Rank.C),
@@ -110,20 +110,21 @@ class PlayerProgressionTests(unittest.TestCase):
         self.assertEqual(profile.mmr_for_rank(Rank.A), 1760)
         self.assertEqual(self.store.players_with_rank(Rank.UNIVERSAL)[0].effective_mmr, -13)
 
-    def test_legacy_e_profiles_migrate_to_universal_without_importing_old_mmr(self):
+    def test_legacy_e_profiles_keep_earned_mmr_in_d(self):
         self.path.write_text(json.dumps({"_meta": {"active_season_key": "Season-2"}, "902": {
             "rank": "E", "scrim_mmr": 1080, "checked_mmr": 1080, "peak_mmr": 1090,
             "season_peak_mmr": 1085, "season_mmr_delta": 80,
             "mmr_by_rank": {"E": 1080}, "games_played": 5, "wins": 2, "losses": 3,
         }}), encoding="utf-8")
         profile = PlayerStore(self.path).get(902)
-        self.assertEqual(profile.rank, Rank.UNIVERSAL)
+        self.assertEqual(profile.rank, Rank.D)
+        self.assertEqual(PlayerStore(self.path).get(902).effective_mmr, 1080)
         self.assertEqual(profile.mmr_for_rank(Rank.UNIVERSAL), 0)
         self.assertEqual(profile.retired_rank_mmr["E"], 1080)
         self.assertEqual(profile.retired_rank_mmr["E_peak_mmr"], 1090)
-        self.assertEqual(profile.peak_mmr, 0)
-        self.assertEqual(profile.season_peak_mmr, 0)
-        self.assertEqual(profile.season_mmr_delta, 0)
+        self.assertEqual(profile.peak_mmr, 1090)
+        self.assertEqual(profile.season_peak_mmr, 1085)
+        self.assertEqual(profile.season_mmr_delta, 80)
         self.assertEqual((profile.games_played, profile.wins, profile.losses), (5, 2, 3))
 
     def test_any_rank_can_join_universal_with_independent_rating(self):
@@ -138,14 +139,20 @@ class PlayerProgressionTests(unittest.TestCase):
         self.assertIsNotNone(unranked)
         self.assertEqual(unranked.mmr, 0)
 
-    def test_legacy_e_role_mapping_migrates_to_universal(self):
+    def test_legacy_e_role_mapping_migrates_to_d(self):
         path = Path(self.tempdir.name) / "guilds.json"
         path.write_text(json.dumps({"1": {"rank_roles": {"E": 99}, "channel_rank_links": {"10": 99}}}),
                         encoding="utf-8")
         guild_store = GuildStore(path)
-        self.assertEqual(guild_store.get_rank_role(1, Rank.UNIVERSAL), 99)
+        self.assertEqual(guild_store.get_rank_role(1, Rank.D), 99)
         self.assertNotIn("E", guild_store.all_rank_roles(1))
         self.assertEqual(guild_store.get_channel_rank_link(1, 10), 99)
+
+    def test_existing_d_role_takes_precedence_over_e(self):
+        cfg = GuildStore._parse_config({"rank_roles": {"E": 99, "D": 88, "UNIVERSAL": 77},
+                                        "channel_rank_links": {"10": 99, "11": 77}})
+        self.assertEqual(cfg.rank_roles, {"D": 88, "UNIVERSAL": 77})
+        self.assertEqual(cfg.channel_rank_links, {10: 88, 11: 77})
 
     def test_record_game_tracks_peak_career_and_season(self):
         self.store.rank_check(1, 1200, Rank.D)

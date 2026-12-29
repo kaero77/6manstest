@@ -133,7 +133,7 @@ class PlayerProfile:
             retired_rank_mmr.setdefault("E_peak_mmr", int(data.get("peak_mmr", 0)))
             retired_rank_mmr.setdefault("E_season_peak_mmr", int(data.get("season_peak_mmr", 0)))
             retired_rank_mmr.setdefault("E_season_delta", int(data.get("season_mmr_delta", 0)))
-            rank_raw = Rank.UNIVERSAL.value
+            rank_raw = Rank.D.value
         allowed_ranks = {rank.value for rank in Rank}
         profile = cls(
             user_id=user_id,
@@ -162,7 +162,7 @@ class PlayerProfile:
             season_mmr_delta=data.get("season_mmr_delta", 0),
             season_history={str(key): value for key, value in data.get("season_history", {}).items()
                             if isinstance(value, dict)},
-            trial_rank=Rank(data["trial_rank"]) if data.get("trial_rank") else None,
+            trial_rank=Rank.D if data.get("trial_rank") == "E" else (Rank(data["trial_rank"]) if data.get("trial_rank") else None),
             rl_name_confirmed_at=data.get("rl_name_confirmed_at", max(data.get("tracker_approved_at", {}).values(), default=0)),
             tracker_review_id=data.get("tracker_review_id"),
             tracker_approved_at=data.get("tracker_approved_at", {}),
@@ -174,16 +174,10 @@ class PlayerProfile:
             trial_votes={int(uid) for uid in data.get("trial_votes", [])},
         )
         if legacy_e_rank:
-            # Existing E players move to the open queue at zero; their old value
-            # is retained as historical data and never affects Universal MMR.
-            profile.mmr_by_rank[Rank.UNIVERSAL.value] = 0
-            profile.scrim_mmr = 0
-            profile.checked_mmr = None
-            profile.rank_checked = False
-            profile.rank_checked_at = None
-            profile.peak_mmr = 0
-            profile.season_peak_mmr = 0
-            profile.season_mmr_delta = 0
+            # Keep the active E rating as D, including a legitimate zero.
+            value = raw_mmr_by_rank.get("E", data.get("scrim_mmr"))
+            profile.scrim_mmr = max(0, int(value if value is not None else retired_rank_mmr["E"]))
+            profile.mmr_by_rank[Rank.D.value] = profile.scrim_mmr
         elif profile.rank == Rank.UNIVERSAL:
             profile.mmr_by_rank.setdefault(Rank.UNIVERSAL.value, 0)
         # Preserve the legacy S/X seed values once, then keep those classifications
@@ -250,7 +244,7 @@ class PlayerStore:
             if migrated:
                 self._save()
         elif legacy_e_data:
-            # Persist the one-time E -> Universal conversion even when season
+            # Persist the one-time E -> D conversion even when season
             # metadata already exists.
             self._save()
 
@@ -693,6 +687,8 @@ class PlayerStore:
 
     def restore_snapshot(self, user_id: int, snapshot: dict) -> PlayerProfile:
         profile = self.get(user_id)
+        if snapshot.get("rank") == "E":
+            snapshot = PlayerProfile.from_dict(user_id, snapshot).to_dict()
         profile.rank = Rank(snapshot["rank"]) if snapshot.get("rank") else None
         profile.scrim_mmr = int(snapshot["scrim_mmr"]) if snapshot.get("rank") == Rank.UNIVERSAL.value else max(0, int(snapshot["scrim_mmr"]))
         profile.mmr_by_rank = {str(k): (int(v) if str(k) == Rank.UNIVERSAL.value else max(0, int(v)))
