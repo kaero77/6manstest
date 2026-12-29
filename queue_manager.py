@@ -175,7 +175,7 @@ class QueueManager:
                 players.append(QueuedPlayer(
                     user_id=int(row["user_id"]),
                     display_name=str(row["display_name"]),
-                    rank=Rank(row["rank"]),
+                    rank=Rank.D if row["rank"] == "E" else Rank(row["rank"]),
                     scrim_mmr=row.get("scrim_mmr"),
                     joined_at=datetime.fromisoformat(row["joined_at"]),
                     party_id=row.get("party_id"),
