@@ -89,6 +89,7 @@ Player-facing embeds use a shared SSA 6 Mans visual header, section labels, pale
 | `/setup pingbutton` | Configure the ping role and cooldown |
 | `/setup list` | Show guild configuration |
 | `/setup ranks set` | Configure MMR rank-role tiers |
+| `/setup queuerank [rank]` | Manage Server. Run in the dedicated channel. Choose S, X, A, B, C, D or Universal. Omit the rank to check or select Clear to unlink. This works before activation, leaves NeatQueue alone and does not import its results. |
 | `/setup channel_rank set` | Restrict a channel to a rank role |
 | `/setup channel_rank remove` | Remove a channel rank restriction |
 

@@ -227,13 +227,27 @@ class GuildStore:
         return self._config(guild_id).scrim_category_id
 
     def set_channel_rank_link(self, guild_id: int, channel_id: int, role_id: int) -> None:
-        self._config(guild_id).channel_rank_links[channel_id] = role_id
-        self._save()
+        links = self._config(guild_id).channel_rank_links
+        previous = links.get(channel_id)
+        links[channel_id] = role_id
+        try:
+            self._save()
+        except OSError:
+            if previous is None:
+                del links[channel_id]
+            else:
+                links[channel_id] = previous
+            raise
 
     def remove_channel_rank_link(self, guild_id: int, channel_id: int) -> bool:
-        result = self._config(guild_id).channel_rank_links.pop(channel_id, None)
+        links = self._config(guild_id).channel_rank_links
+        result = links.pop(channel_id, None)
         if result is not None:
-            self._save()
+            try:
+                self._save()
+            except OSError:
+                links[channel_id] = result
+                raise
             return True
         return False
 

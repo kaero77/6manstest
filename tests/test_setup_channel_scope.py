@@ -1,4 +1,10 @@
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from models.guild_store import GuildStore
+from models.ranks import Rank
 from unittest.mock import AsyncMock, MagicMock, Mock
 
 import discord
@@ -16,6 +22,35 @@ class SetupChannelScopeTests(unittest.IsolatedAsyncioTestCase):
         self.action = Mock(channel_id=11, channel=MagicMock(spec=discord.TextChannel, id=11),
                            response=AsyncMock(), followup=AsyncMock())
         self.action.guild.id = 20
+
+    async def test_manual_mapping_without_activation_or_channel_edits(self):
+        store = self.cog.guild_store = GuildStore(Path(self.enterContext(TemporaryDirectory())) / "guilds.json")
+        self.cog.channels.get_matches_for_channel.return_value = []
+        self.cog.channels.get_queue.return_value = []
+        self.action.permissions.manage_guild = True
+        role = Mock(id=89)
+        role.name = "Rank S"
+        self.action.guild.roles = [role]
+        self.action.guild.get_role.return_value = role
+        command = ScrimCog.setup_queuerank.callback
+        await command(self.cog, self.action)
+        self.assertIn("Unmapped", self.action.response.send_message.await_args.args[0])
+        await command(self.cog, self.action, Mock(value="S"))
+        self.assertEqual(GuildStore(store.path).get_channel_rank_link(20, 11), 89)
+        self.assertIsNone(store.get_channel_rank_link(20, 12))
+        self.assertFalse(store.is_scrim_channel(20, 11))
+        self.assertEqual(self.cog._queue_rank_for_channel(self.action.guild, 11, self.action.user), Rank.S)
+        self.action.channel.edit.assert_not_called()
+        self.cog.queue_manager.create_panel.assert_not_awaited()
+        self.cog.channels.get_queue.return_value = [Mock()]
+        await command(self.cog, self.action, Mock(value="clear"))
+        self.assertEqual(store.get_channel_rank_link(20, 11), 89)
+        self.cog.channels.get_queue.return_value = []
+        with patch.object(store, "_save", side_effect=OSError):
+            await command(self.cog, self.action, Mock(value="clear"))
+        self.assertEqual(store.get_channel_rank_link(20, 11), 89)
+        await command(self.cog, self.action, Mock(value="clear"))
+        self.assertIsNone(GuildStore(store.path).get_channel_rank_link(20, 11))
 
     async def test_enable_only_here(self):
         await ScrimCog.setup_scrim_channel.callback(self.cog, self.action)
