@@ -233,8 +233,9 @@ fetch live ratings. Duplicate checks cover matching profile URLs, not alternate 
 ## Optional replay uploads
 
 Orange creates the private match. After the series the winning team is responsible
-for replays. Any participant can help by selecting **Upload replays** on the
-queue result. Upload up to five original .replay files in Discord. The bot
+for replays. Any participant can help by selecting **Upload replays** in the
+queue message tagging the winners just before the confirmed result.
+Upload up to five original .replay files in Discord. The bot
 [stores them locally by series](RLESPORT.md#replay-collection). Website replay
 delivery is pending the file endpoint.
 

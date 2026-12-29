@@ -200,11 +200,10 @@ def winner_vote_embed(match, votes_required: int) -> discord.Embed:
     blue_voters_text = " ".join(f"<@{uid}>" for uid in blue_voters) or "None"
 
     complete = match.state.value == "finalizing"
-    leader = "Orange" if len(orange_voters) > len(blue_voters) else "Blue"
-    title = (f"{leader} wins the series" if complete else
+    title = ("Votes locked | Saving result" if complete else
              f"Series Winner | {len(match.winner_votes)}/{len(match.players)} voted")
     description = (
-        f"Match `{match.match_id}` | Series result confirmed."
+        f"Match `{match.match_id}` | The result and replay button will appear in <#{match.lobby_channel_id}> after cleanup."
         if complete else
         f"Vote once after the **best-of-five series** ends.\n"
         f"**{votes_required} matching votes** confirm the series winner.\n"
