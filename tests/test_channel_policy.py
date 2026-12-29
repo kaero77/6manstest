@@ -69,7 +69,7 @@ class ChannelPolicyTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await self.tree.interaction_check(self.action(10, "linktracker")))
 
     async def test_only_staff_can_bootstrap_an_unconfigured_channel(self):
-        for sub in ("scrimchannel", "queuepanel"):
+        for sub in ("scrimchannel", "queuepanel", "queuerank"):
             self.assertTrue(await self.tree.interaction_check(self.action(10, "setup", sub, True)))
             self.assertFalse(await self.tree.interaction_check(self.action(10, "setup", sub)))
         self.assertFalse(await self.tree.interaction_check(self.action(10, "setup", "rankrole", True)))

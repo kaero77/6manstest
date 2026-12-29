@@ -323,6 +323,8 @@ class ScrimCog(commands.Cog):
                 return rank
         role = guild.get_role(role_id)
         if role and isinstance(role.name, str):
+            if role.name.strip().upper() == Rank.UNIVERSAL.value:
+                return Rank.UNIVERSAL
             label = re.search(r"\brank[\s_-]*([A-ESX])\b", role.name, re.IGNORECASE)
             if label:
                 value = label.group(1).upper()
@@ -3303,6 +3305,50 @@ class ScrimCog(commands.Cog):
         )
         apply_branding(embed, "STAFF CONFIGURATION")
         await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @setup.command(name="queuerank", description="Check or set this channel's queue rank without changing Discord permissions")
+    @app_commands.describe(rank="Select the queue rank, Clear to unlink, or leave blank to check")
+    @app_commands.choices(rank=[app_commands.Choice(name=name, value=value)
+                                for name, value in queue_rank_choices() + [("Clear", "clear")]])
+    async def setup_queuerank(self, interaction: discord.Interaction,
+                              rank: app_commands.Choice[str] | None = None):
+        guild, cid = interaction.guild, interaction.channel_id
+        if not guild or not isinstance(interaction.channel, discord.TextChannel) or not interaction.permissions.manage_guild:
+            await interaction.response.send_message("Manage Server is required in a server text channel.", ephemeral=True)
+            return
+        store = self.guild_store
+        current = store.get_channel_rank_link(guild.id, cid)
+        if rank is None:
+            mapped = self._queue_rank_for_channel(guild, cid, interaction.user) if current else None
+            status = mapped.value if mapped else ("Unresolved role" if current else "Unmapped")
+            await interaction.response.send_message(f"<#{cid}> | Queue rank **{status}**", ephemeral=True)
+            return
+        if (cid in self._opening or self.channels.get_matches_for_channel(cid)
+                or len(self.channels.get_queue(cid))):
+            await interaction.response.send_message("Finish active matches and empty this queue first.", ephemeral=True)
+            return
+        try:
+            if rank.value == "clear":
+                store.remove_channel_rank_link(guild.id, cid)
+                message = f"Removed the queue rank from <#{cid}>."
+            else:
+                target = Rank(rank.value)
+                role_id = store.get_rank_role(guild.id, target)
+                if role_id is None:
+                    expected = "Universal" if target == Rank.UNIVERSAL else f"Rank {target.value}"
+                    matches = [r for r in guild.roles if r.name.strip().casefold() == expected.casefold()]
+                    role_id = matches[0].id if len(matches) == 1 else None
+                if (not role_id or not guild.get_role(role_id)
+                        or any(other != target and store.get_rank_role(guild.id, other) == role_id for other in Rank)):
+                    await interaction.response.send_message(
+                        "No unique rank role found. Configure /setup rankrole in an enabled bot channel first.",
+                        ephemeral=True)
+                    return
+                store.set_channel_rank_link(guild.id, cid, role_id)
+                message = f"Mapped <#{cid}> to **{target.value}** for SSA 6 Mans."
+        except OSError:
+            message = "Could not save the mapping. The previous setting is unchanged."
+        await interaction.response.send_message(message + " Discord permissions and panels are unchanged.", ephemeral=True)
 
     channel_rank = app_commands.Group(name="channel_rank", description="Link a channel to a rank role (admin)", parent=setup)
 

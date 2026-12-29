@@ -57,7 +57,7 @@ class ChannelRestrictedCommandTree(app_commands.CommandTree):
                 return True
             elif data.get("name") == "setup" and interaction.type == discord.InteractionType.application_command:
                 options = data.get("options", [])
-                if len(options) == 1 and options[0].get("name") in {"scrimchannel", "queuepanel", "trackerchannels", "trackercooldown", "staffrole"}:
+                if len(options) == 1 and options[0].get("name") in {"scrimchannel", "queuepanel", "trackerchannels", "trackercooldown", "staffrole", "queuerank"}:
                     return True
         if not interaction.response.is_done():
             if interaction.type == discord.InteractionType.autocomplete:
