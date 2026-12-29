@@ -21,6 +21,7 @@ from services.rlesport import start_uploader
 from system_control import SystemControlCog
 from views import register_persistent_views
 from views.tracker import TrackerReview
+from views.replays import ReplayButton
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("scrim-bot")
@@ -122,6 +123,7 @@ class ScrimBot(commands.Bot):
 
         register_persistent_views(self, self.scrim_cog)
         self.add_view(TrackerReview(self.scrim_cog))
+        self.add_dynamic_items(ReplayButton)
 
         # Don't keep commands in global scope — we'll push them per-guild in on_ready
         self.tree.clear_commands(guild=None)

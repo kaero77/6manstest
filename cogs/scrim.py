@@ -73,6 +73,7 @@ from views.match_views import (
     WinnerVoteView,
 )
 from views.staff_views import StaffActionConfirmView, StaffOverviewView
+from views.replays import replay_view
 from views.tracker import ConfirmName, TrackerReview
 
 if TYPE_CHECKING:
@@ -1171,12 +1172,15 @@ class ScrimCog(commands.Cog):
                 notices.append("\n".join(role_notifications))
             if notices:
                 await send_to_allowed_channel(lobby, match.lobby_channel_id, "\n".join(notices))
-            # Keep the final series result as the newest message in queue chat.
+            prompt = (f"**{label} team**, please upload the replays for series `{match.match_id}`. "
+                      "Any player in this series can help. Uploads are optional.")
             try:
-                await send_to_allowed_channel(lobby, match.lobby_channel_id, embeds=result_embeds)
+                await send_to_allowed_channel(lobby, match.lobby_channel_id, prompt, embeds=result_embeds,
+                                              view=replay_view(match.match_id))
             except discord.HTTPException:
                 logger.exception("Could not publish result embed for %s", match.match_id)
-                await send_to_allowed_channel(lobby, match.lobby_channel_id, fallback)
+                await send_to_allowed_channel(lobby, match.lobby_channel_id, f"{fallback}\n{prompt}",
+                                              view=replay_view(match.match_id))
                 return fallback
             return f"{summary} Results posted in the queue channel."
         except discord.HTTPException:

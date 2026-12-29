@@ -274,6 +274,9 @@ class MatchFlow(IsolatedAsyncioTestCase):
         self.assertTrue(saved["played_at"])
         self.assertTrue(all("post_mmr" in row for row in saved["players"]))
         self.assertEqual(saved["winner_side"], "orange")
+        receipt = next(c.kwargs for c in self.queue.send.await_args_list if "embeds" in c.kwargs)
+        self.assertIn("Orange team", receipt["content"])
+        self.assertEqual(receipt["view"].children[0].item.custom_id, f"series:replays:{match.match_id}")
         exported = {p["discord_id"]: p for p in self.archive.oldest()["players"]}
         self.assertEqual(exported["1"]["discord_name"], "Updated name")
         self.assertEqual(exported["1"]["rl_name"], "Example")
@@ -358,6 +361,8 @@ class MatchFlow(IsolatedAsyncioTestCase):
                 await result.blue_won.callback(last_click)
                 result = last_click.response.edit_message.await_args.kwargs["view"]
         self.assertIn("/matchhistory", self.queue.send.await_args.kwargs["content"])
+        self.assertIn("Blue team", self.queue.send.await_args.kwargs["content"])
+        self.assertEqual(self.queue.send.await_args.kwargs["view"].children[0].mid, match.match_id)
         self.assertIn(match.match_id, self.queue.send.await_args.kwargs["content"])
         self.assertEqual(len(self.cog.match_history.recent_results()), 1)
         self.assertEqual(self.queue.send.await_count, 2)
