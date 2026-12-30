@@ -1177,7 +1177,8 @@ class ScrimCog(commands.Cog):
             prompt = (f"## Upload replays | Series `{match.match_id}`\n"
                       f"**Winning {label} team** {mentions}\n"
                       "**You're responsible for uploading the series replays.** "
-                      "Only one player needs to upload the .replay files below. "
+                      "Upload **every game, including losses**, so a 3-1 is recorded as 3-1. "
+                      "Only one player needs to upload the files. "
                       "Any series participant can help. Uploads are optional.")
             try:
                 await send_to_allowed_channel(

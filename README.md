@@ -236,8 +236,8 @@ Orange creates the private match. After the series the winning team is responsib
 for replays. Any participant can help by selecting **Upload replays** in the
 queue message tagging the winners just before the confirmed result.
 Upload up to five original .replay files in Discord. The bot
-[stores them locally by series](RLESPORT.md#replay-collection). Website replay
-delivery is pending the file endpoint.
+[stores them by series](RLESPORT.md#replay-collection). Include every game,
+even losses. When delivery is enabled, acknowledged files are removed.
 
 ## Series archive and rlesport.gg
 

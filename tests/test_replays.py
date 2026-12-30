@@ -73,3 +73,71 @@ class ReplayTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any("already" in m or "Someone" in m for m in messages))
         self.assertIn("filled", await collect(self.i, "abc", [self.file()]))
         self.assertEqual(len(list(self.root.rglob("*.replay"))), 5)
+
+class DeliveryTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        import hashlib
+        import sqlite3
+        from models.series_archive import SeriesArchive
+        from services.replay_delivery import deliver_replay
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.folder = self.root / "1" / "abc"
+        self.folder.mkdir(parents=True)
+        self.data = b"TAGame.Replay_Soccar_TA"
+        self.digest = hashlib.sha256(self.data).hexdigest()
+        self.path = self.folder / f"3-{self.digest}.replay"
+        self.path.write_bytes(self.data)
+        self.db = sqlite3.connect(":memory:")
+        self.addCleanup(self.db.close)
+        self.archive = SeriesArchive(self.db)
+        self.archive.migrate([dict(match_id="abc", guild_id=1, channel_id=2,
+                                   winner_side="orange", players=[dict(user_id=3)])])
+        self.session = Mock()
+        self.response = AsyncMock(status=200)
+        self.response.read.return_value = b"OK"
+        self.session.post.return_value = AsyncMock()
+        self.session.post.return_value.__aenter__.return_value = self.response
+        self.cog = Mock()
+        self.send = lambda: deliver_replay(self.path, self.archive, self.session, "dummy", self.cog)
+
+    async def test_exact_request_and_receipt(self):
+        from services.replay_delivery import URL
+        self.assertTrue(await self.send())
+        self.session.post.assert_called_once_with(URL, data=self.data, allow_redirects=False, headers={
+            "Authorization": "Bearer dummy", "Content-Type": "application/octet-stream",
+            "Content-Length": str(len(self.data)), "X-Match-Id": "abc", "X-Guild-Id": "1",
+            "X-Uploader-Id": "3", "X-Sha256": self.digest, "X-Test": "true"})
+        self.assertFalse(self.path.exists())
+        self.assertTrue(self.path.with_suffix(".sent").exists())
+
+    async def test_unconfirmed_and_live_flag(self):
+        self.db.execute("UPDATE series_archive SET test=0")
+        for status in (409, 500, 302, 200):
+            self.response.status = status
+            self.response.read.return_value = b"not OK"
+            await self.send()
+            self.assertEqual(self.path.read_bytes(), self.data)
+            self.assertEqual(self.session.post.call_args.kwargs["headers"]["X-Test"], "false")
+
+    async def test_rejected_then_alert_after_restart(self):
+        from services.replay_delivery import deliver_replay
+        self.response.status = 400
+        self.cog.bot.get_guild.return_value = None
+        await self.send()
+        pending = self.path.with_suffix(".alert")
+        self.assertEqual(pending.read_bytes(), self.data)
+        channel = Mock(id=99, send=AsyncMock())
+        self.cog.bot.get_guild.return_value = Mock(get_channel=Mock(return_value=channel))
+        self.cog.guild_store.tracker_channels.return_value = (0, 99)
+        await deliver_replay(pending, self.archive, self.session, "dummy", self.cog)
+        channel.send.assert_awaited_once()
+        self.session.post.assert_called_once()
+        self.assertEqual(self.path.with_suffix(".held").read_bytes(), self.data)
+
+    async def test_revert_blocks_delivery(self):
+        self.archive.stage_revert("abc", {})
+        await self.send()
+        self.archive.revert("abc")
+        await self.send()
+        self.session.post.assert_not_called()
+        self.assertTrue(self.path.exists())
