@@ -88,9 +88,17 @@ number is inferred. Treat these files as untrusted and include the directory
 in backups. Reverting the result blocks further uploads. Existing files remain
 on disk for staff review.
 
-The results webhook receives no replay files. Website delivery requires Ryan's
-file endpoint, authentication, metadata fields and acknowledgment contract.
-When connecting it, skip reverted series and preserve the original test flag.
+Enable `RLESPORT_REPLAYS_ENABLED=1` only after the one-file test is cleared.
+With results enabled this scans **all existing eligible files** every minute.
+Keep live sources empty during testing. Each original is posted separately
+to `https://www.rlesport.gg/hooks/sixmans-replay` with the result bearer key,
+the archived test flag, series, guild, uploader, byte length and SHA-256.
+Only HTTP 200 with plain OK removes the bytes. A .sent receipt preserves
+the slot and prevents duplicate submissions. HTTP 400 quarantines the file
+as .alert pending a private Tracker staff notification, then .held. Invalid
+local files use .invalid pending notification. Other failures including 409
+keep the file for retry. Pending reversals and reverted series are skipped.
+Ask for every game including losses. Keep daily backups off Railway.
 Scores and game_winners stay null.
 
 ## Recovery and checks

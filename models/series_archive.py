@@ -75,6 +75,18 @@ class SeriesArchive:
                               (mid,)).fetchone()
         return json.loads(row[0]) if row else None
 
+    def replay_test_flag(self, mid, guild, uploader):
+        row = self.db.execute(
+            "SELECT record,test FROM series_archive WHERE match_id=? AND reverted=0 "
+            "AND NOT EXISTS (SELECT 1 FROM series_revert_pending WHERE match_id=?)",
+            (mid, mid)).fetchone()
+        if row:
+            record = json.loads(row[0])
+            if str(record["guild_id"]) == guild and any(
+                    str(p["user_id"]) == uploader for p in record.get("players", [])):
+                return bool(row[1])
+        return None
+
     def rows(self, *, newest=False, limit=-1):
         order = "DESC" if newest else "ASC"
         cursor = self.db.execute(

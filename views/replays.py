@@ -46,7 +46,8 @@ async def collect(interaction, mid, files):
     _busy.add(folder)
     try:
         folder.mkdir(parents=True, exist_ok=True)
-        existing = {p.stem.split("-")[-1] for p in folder.glob("*.replay")}
+        existing = {p.stem.split("-")[-1] for p in folder.iterdir()
+                    if p.suffix in {".replay", ".sent"}}
         if len(existing) >= MAX_GAMES:
             return "All five replay slots are filled."
         with TemporaryDirectory(dir=folder) as tmp:
@@ -70,7 +71,7 @@ async def collect(interaction, mid, files):
                 path.replace(folder / f"{interaction.user.id}-{digest}.replay")
             total = len(existing) + len(pending)
             return (f"Saved {len(pending)} new replay(s) locally for series `{mid}` "
-                    f"({total} total). Website replay uploads are not connected yet.")
+                    f"({total} total). Include every game, even losses.")
     finally:
         _busy.discard(folder)
 
@@ -82,7 +83,7 @@ class ReplayModal(discord.ui.Modal, title="Upload Rocket League replays"):
         self.files = discord.ui.FileUpload(min_values=1, max_values=MAX_GAMES)
         self.add_item(discord.ui.Label(
             text="Original .replay files",
-            description=f"Series {mid} | Up to 5 files, 20 MB each. Saved on the bot host.",
+            description="Include every game, even losses. Up to 5 files, 20 MiB each.",
             component=self.files))
 
     async def on_submit(self, interaction):

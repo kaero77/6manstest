@@ -109,12 +109,16 @@ async def upload_loop(archive, key, cog=None):
 
 async def run_workers(archive, key, cog):
     await cog.bot.wait_until_ready()
-    alerts = asyncio.create_task(alert_loop(archive, cog))
+    workers = [asyncio.create_task(alert_loop(archive, cog))]
+    if os.getenv("RLESPORT_REPLAYS_ENABLED") == "1":
+        from services.replay_delivery import replay_loop
+        workers.append(asyncio.create_task(replay_loop(archive, key, cog)))
     try:
         await upload_loop(archive, key, cog)
     finally:
-        alerts.cancel()
-        await asyncio.gather(alerts, return_exceptions=True)
+        for worker in workers:
+            worker.cancel()
+        await asyncio.gather(*workers, return_exceptions=True)
 
 
 def start_uploader(archive, cog=None):
