@@ -43,8 +43,8 @@ lineups and fictitious IDs. Live matches contain all participants.
   "winner_side": "orange", "forced": false, "score": null, "game_winners": null,
   "orange_team": ["111"], "blue_team": ["222"],
   "players": [
-    {"discord_id":"111", "discord_name":"Example One", "rl_name":"Example", "rank":"B", "pre_mmr":1600, "post_mmr":1610, "won":true},
-    {"discord_id":"222", "discord_name":"Example Two", "rank":"B", "pre_mmr":1600, "post_mmr":1590, "won":false}
+    {"discord_id":"111", "discord_name":"Example One", "rl_name":"Example", "tracker_url":"https://rocketleague.tracker.network/rocket-league/profile/epic/Example/overview", "rank":"B", "pre_mmr":1600, "post_mmr":1610, "won":true},
+    {"discord_id":"222", "discord_name":"Example Two", "rl_name":"Player Two", "tracker_url":"https://rocketleague.tracker.network/rocket-league/profile/steam/76561198012345678/overview", "rank":"B", "pre_mmr":1600, "post_mmr":1590, "won":false}
   ]
 }
 ```
@@ -58,7 +58,9 @@ lineups and fictitious IDs. Live matches contain all participants.
 ```
 
 The played_at value is the match start time. Each player includes their Discord
-display name, falling back to the queued name, and rl_name when known. Older
+display name, falling back to the queued name. New queued series snapshot
+each approved rl_name and tracker_url together. Steam URLs use 17-digit IDs.
+For Epic, verify the exact current name for initial replay matching. Older
 events can use cached guild members. A missing live name holds the event for
 review. Only test events can use an unknown-player placeholder. Universal and
 non-3v3 series are accepted but excluded from published stats by the receiver.

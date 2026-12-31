@@ -26,6 +26,7 @@ def result_event(row, *, legacy=False):
             {"discord_id": str(p["user_id"]), "rank": p.get("queue_rank"),
              "discord_name": p.get("discord_name") or None,
              **({"rl_name": p["rl_name"]} if p.get("rl_name") else {}),
+             **({"tracker_url": p["tracker_url"]} if p.get("tracker_url") else {}),
              "pre_mmr": p.get("pre_mmr"), "post_mmr": p.get("post_mmr"), "won": p.get("won")}
             for p in row.get("players", [])
         ],

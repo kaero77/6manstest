@@ -57,7 +57,17 @@ class StaffQueueCommandTests(unittest.IsolatedAsyncioTestCase):
         member.display_name = name
         member.mention = f"<@{user_id}>"
         self.cog.store.set_rank(user_id, Rank.A)
+        link = f"https://rocketleague.tracker.network/rocket-league/profile/epic/Test{user_id}"
+        self.cog.store.submit_tracker(user_id, link)
+        self.cog.store.verify_tracker(user_id, link, name, 1500, 99)
         return member
+
+    async def test_staff_cannot_bypass_tracker_review(self):
+        target = self.target(21)
+        self.cog.store.get(21).pending_tracker_url = "pending"
+        await ScrimCog.force_queue_add.callback(self.cog, self.interaction, target)
+        self.assertIn("/linktracker", self.interaction.response.send_message.await_args.args[0])
+        self.assertEqual(len(self.cog.channels.get_queue(10)), 0)
 
     async def test_force_add_persists_and_audits(self):
         target = self.target(21, "Player 21")

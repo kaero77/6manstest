@@ -65,6 +65,7 @@ from services.staff_access import StaffAccess
 from services.team_formation import (
     draft_pick,
 )
+from services.tracker import approved_tracker
 from services.voice import move_team_to_voice
 from views.help import HelpView, help_embed
 from views.match_views import (
@@ -210,7 +211,12 @@ class ScrimCog(commands.Cog):
             if channel_id in interrupted_channels or not self.guild_store.is_scrim_channel(channel.guild.id, channel_id):
                 self.queue_manager.clear_queue_roster(channel_id)
                 continue
-            valid_players = [player for player in players if self.store.get(player.user_id).rank is not None]
+            valid_players = []
+            for player in players:
+                profile = self.store.get(player.user_id)
+                if (profile.rank is not None and approved_tracker(profile)
+                        and not self._name_due(profile)):
+                    valid_players.append(player)
             if self.channels.restore_queued_players(channel_id, valid_players):
                 if len(valid_players) != len(players):
                     self.queue_manager.save_queue_roster(channel_id, valid_players)
@@ -995,8 +1001,10 @@ class ScrimCog(commands.Cog):
             display = getattr(member, "display_name", None)
             record["discord_name"] = display if isinstance(display, str) and display.strip() else roster_names[uid]
             profile = self.store.get(uid)
-            if profile.tracker_url and profile.rl_name:
+            link = approved_tracker(profile)
+            if link:
                 record["rl_name"] = profile.rl_name
+                record["tracker_url"] = link
             record["post_mmr"] = self.store.get(record["user_id"]).mmr_for_rank(Rank(record["queue_rank"]))
             record["delta"] = abs(record["post_mmr"] - record["pre_mmr"])
         self.match_history.add_result(MatchResult(
@@ -1201,6 +1209,10 @@ class ScrimCog(commands.Cog):
         finally:
             await self._refresh_panel(match.lobby_channel_id)
 
+    @staticmethod
+    def _name_due(profile):
+        return time.time() >= profile.rl_name_confirmed_at + timedelta(days=14).total_seconds()
+
     async def handle_queue_join(self, interaction: discord.Interaction, channel_id: int, *, confirmed=None) -> None:
         channel = self.bot.get_channel(channel_id)
         if not isinstance(channel, discord.TextChannel) or channel.guild is None:
@@ -1215,8 +1227,13 @@ class ScrimCog(commands.Cog):
             await interaction.response.send_message(
                 "Waiting for staff verification. Use /linktracker if the link changed.", ephemeral=True)
             return
+        if not approved_tracker(profile):
+            await interaction.response.send_message(
+                "Use /linktracker and get staff approval before joining. Steam links need a 17-digit "
+                "Steam ID. Epic players need their current in-game name.", ephemeral=True)
+            return
         identity = (profile.tracker_url, profile.rl_name)
-        due = profile.tracker_url and time.time() >= profile.rl_name_confirmed_at + timedelta(days=14).total_seconds()
+        due = self._name_due(profile)
         if due and confirmed != identity:
             name = discord.utils.escape_markdown(profile.rl_name or "Unknown")
             await interaction.response.send_message(
@@ -2652,6 +2669,12 @@ class ScrimCog(commands.Cog):
             await interaction.response.send_message("That player needs a rank before staff can add them.", ephemeral=True)
             return
 
+        profile = self.store.get(player.id)
+        if not approved_tracker(profile) or self._name_due(profile):
+            await interaction.response.send_message(
+                "This player needs a staff-approved /linktracker profile and a current name. "
+                "Have them use /join to check what is missing.", ephemeral=True)
+            return
         queue = self.channels.get_queue(channel_id)
         ok, error = self.channels.join(channel_id, queued_player)
         if not ok:

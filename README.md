@@ -203,9 +203,15 @@ The owner, administrators and designated staff can use `/verifytracker` there. U
 submission. A failed alert leaves the link pending and the player can retry. Run
 `/setup trackerchannels` without options to restore the default enabled-channel behavior.
 
-In the submission channel use `/linktracker` with your Rocket League Tracker profile URL.
+Before joining, submit your Rocket League Tracker profile with `/linktracker` in the
+submission channel and wait for staff approval. This applies to ranked players,
+staff additions and queues restored after a restart. Steam links require the
+17-digit Steam ID. Resubmit any old custom Steam URL with that ID instead.
+Epic players should provide their exact current in-game name to staff and
+report changes before playing. The bot sends the approved link and name
+with each series to rlesport for replay matching.
 Submitting pauses queue access until staff review. You can correct a pending URL by resubmitting.
-The link appears on `/profile` for other players to see. Linking is optional.
+The link appears on `/profile` for other players to see.
 For the public `!rankcheck <URL>` alias, enable Message Content Intent in the Discord
 developer portal, set `ENABLE_PREFIX_RANKCHECK=1` in .env and restart.
 

@@ -1,4 +1,5 @@
 import asyncio
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -52,6 +53,11 @@ class MatchFlow(IsolatedAsyncioTestCase):
             m.display_name = str(m.id)
             m.roles = []
             players.rank_check(m.id, 1800, Rank.A)
+            profile = players.get(m.id)
+            profile.tracker_url = f"https://rocketleague.tracker.network/rocket-league/profile/epic/Test{m.id}/overview"
+            profile.tracker_verified_by = 99
+            profile.rl_name = f"Test{m.id}"
+            profile.rl_name_confirmed_at = int(time.time())
 
     async def asyncTearDown(self):
         tasks = list(self.cog._timeout_tasks.values())
@@ -291,7 +297,11 @@ class MatchFlow(IsolatedAsyncioTestCase):
         exported = {p["discord_id"]: p for p in self.archive.oldest()["players"]}
         self.assertEqual(exported["1"]["discord_name"], "Updated name")
         self.assertEqual(exported["1"]["rl_name"], "Example")
-        self.assertNotIn("rl_name", exported["2"])
+        self.assertEqual(exported["2"]["rl_name"], "Test2")
+        for row in saved["players"]:
+            uid = row["user_id"]
+            self.assertEqual(exported[str(uid)]["tracker_url"], self.cog.store.get(uid).tracker_url)
+            self.assertEqual(exported[str(uid)]["rl_name"], self.cog.store.get(uid).rl_name)
         self.assertTrue(all(p["discord_name"] for p in exported.values()))
         self.assertEqual(self.archive.oldest()["match_id"], match.match_id)
         self.assertEqual(self.archive.oldest()["season"], self.cog.store.active_season_key)

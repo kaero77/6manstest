@@ -267,9 +267,16 @@ class PlayerStore:
     def _available_tracker(self, uid: int, raw: str) -> str:
         link = tracker_url(raw)
         key = tracker_key(link)
-        if any(p.user_id != uid and p.tracker_url and tracker_key(p.tracker_url) == key
-               for p in self._players.values()):
-            raise ValueError("That Tracker is already verified for another player.")
+        for p in self._players.values():
+            if p.user_id == uid or not p.tracker_url:
+                continue
+            try:
+                existing = tracker_key(p.tracker_url)
+            except ValueError:
+                # Legacy Steam vanity links cannot match a valid canonical link.
+                continue
+            if existing == key:
+                raise ValueError("That Tracker is already verified for another player.")
         return link
 
     def submit_tracker(self, uid: int, raw: str, *, guild_id: int = 0, source_id: int = 0) -> None:
