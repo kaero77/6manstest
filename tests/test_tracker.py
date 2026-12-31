@@ -17,7 +17,8 @@ BASE = "https://rocketleague.tracker.network/rocket-league/profile/"
 
 class TrackerTests(unittest.TestCase):
     def test_profile_links(self):
-        for platform in ("steam", "epic", "xbl", "psn"):
+        self.assertEqual(tracker_url(BASE + "steam/76561198012345678"), BASE + "steam/76561198012345678/overview")
+        for platform in ("epic", "xbl", "psn"):
             link = BASE + platform + "/Test%20Player"
             self.assertEqual(tracker_url("<" + link + "/?a=1>"), link + "/overview")
             self.assertEqual(tracker_key(link), tracker_key(link.lower() + "/overview"))
@@ -25,7 +26,8 @@ class TrackerTests(unittest.TestCase):
     def test_invalid_links(self):
         for url in (BASE.replace(".network", ".network.example") + "epic/player",
                     BASE + "epic/..", BASE + "epic/%2Ffoo", BASE + "epic/%0A",
-                    BASE + "epic/%252F", BASE + "fake/player", BASE + "steam/"):
+                    BASE + "epic/%252F", BASE + "fake/player", BASE + "steam/", BASE + "steam/vanity",
+                    BASE + "steam/1234567890123456", BASE + "steam/123456789012345678"):
             with self.subTest(url=url), self.assertRaises(ValueError):
                 tracker_url(url)
 
@@ -75,6 +77,21 @@ class VerificationTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(self.store, "_save", side_effect=OSError), self.assertRaises(OSError):
             self.store.verify_tracker(1, self.link, "Example", 1500, 9)
         self.assertEqual(self.store.get(1), PlayerStore(self.path).get(1))
+
+    async def test_ranked_player_needs_staff_approved_identity(self):
+        p = self.store.get(2)
+        p.rank = Rank.A
+        i = Mock(user=Mock(id=2), response=AsyncMock())
+        self.cog._make_queued_player = Mock()
+        for url, reviewer, name in [(None, None, None), (self.link, None, "Example"),
+                                    (self.link, 2, "Example"), (self.link, 9, " "),
+                                    (BASE + "steam/old-name", 9, "Old")]:
+            p.tracker_url, p.tracker_verified_by, p.rl_name = url, reviewer, name
+            await self.cog.handle_queue_join(i, 4)
+            self.assertIn("/linktracker", i.response.send_message.await_args.args[0])
+        self.cog._make_queued_player.assert_not_called()
+        # Another user's obsolete vanity URL cannot prevent new approvals.
+        self.store.verify_tracker(1, self.link, "Example", 1500, 9)
 
     async def test_queue_confirmation(self):
         interaction = Mock(user=Mock(id=1), channel_id=4, response=AsyncMock(), followup=AsyncMock())

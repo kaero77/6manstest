@@ -69,6 +69,9 @@ class ActiveMatchRecoveryTests(unittest.IsolatedAsyncioTestCase):
         cog.queue_manager = self.manager
         cog.channels = ChannelQueueManager()
         cog.store = Mock()
+        cog.store.get.return_value = Mock(tracker_url="https://rocketleague.tracker.network/rocket-league/profile/epic/Test",
+                                               tracker_verified_by=99, user_id=6, rl_name="Test",
+                                               pending_tracker_url=None, rl_name_confirmed_at=4102444800)
         cog.guild_store = Mock()
         cog.guild_store.is_scrim_channel.side_effect = lambda gid, cid: gid == 1 and cid in (10, 11)
         cog.bot = Mock()

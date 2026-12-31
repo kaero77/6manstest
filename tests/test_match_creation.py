@@ -14,7 +14,9 @@ class LobbyTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.cog = object.__new__(ScrimCog)
         self.cog.store = Mock()
-        self.cog.store.get.return_value = Mock(tracker_url=None, pending_tracker_url=None)
+        self.cog.store.get.return_value = Mock(tracker_url="https://rocketleague.tracker.network/rocket-league/profile/epic/Test",
+                                               tracker_verified_by=99, user_id=6, rl_name="Test",
+                                               pending_tracker_url=None, rl_name_confirmed_at=4102444800)
         self.cog.channels = ChannelQueueManager()
         self.cog.config = Mock(bot_channel_id=10)
         self.cog._opening = set()

@@ -7,6 +7,7 @@ import sqlite3
 import aiohttp
 import discord
 
+from services.tracker import approved_tracker
 from services.channel_policy import send_to_allowed_channel
 
 URL = "https://www.rlesport.gg/hooks/sixmans-bot"
@@ -26,10 +27,11 @@ def fill_missing_names(event, cog):
                 player["discord_name"] = "Unknown player"
             else:
                 return False
-        if cog and not player.get("rl_name"):
+        if cog and not player.get("tracker_url"):
             profile = cog.store.get(uid)
-            if profile.tracker_url and profile.rl_name:
-                player["rl_name"] = profile.rl_name
+            link = approved_tracker(profile)
+            if link and player.get("rl_name") in (None, "", profile.rl_name):
+                player.update(rl_name=profile.rl_name, tracker_url=link)
     return True
 
 

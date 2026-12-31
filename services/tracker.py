@@ -21,9 +21,22 @@ def tracker_url(raw: str) -> str:
     if (not 1 <= len(name) <= 64 or name in {".", ".."}
             or any(c in "/\\%?#" or unicodedata.category(c).startswith("C") for c in name)):
         raise ValueError("Invalid Tracker account identifier")
+    if platform.lower() == "steam" and not re.fullmatch(r"[0-9]{17}", name):
+        raise ValueError("Steam links must use the 17-digit Steam ID, not a custom name.")
     return f"https://rocketleague.tracker.network/rocket-league/profile/{platform.lower()}/{quote(name, safe='')}/overview"
 
 
 def tracker_key(url: str) -> str:
     """Compare canonical account paths without case or encoding differences."""
     return unquote(tracker_url(url)).casefold()
+
+
+def approved_tracker(profile):
+    """Only a staff-approved, current submission can identify a queued player."""
+    if (profile.pending_tracker_url or not profile.tracker_url or not profile.tracker_verified_by
+            or profile.tracker_verified_by == profile.user_id or not (profile.rl_name or "").strip()):
+        return None
+    try:
+        return tracker_url(profile.tracker_url)
+    except ValueError:
+        return None
