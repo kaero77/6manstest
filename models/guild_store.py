@@ -1,5 +1,6 @@
 import json
 import os
+from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -178,6 +179,24 @@ class GuildStore:
             self._save()
         except OSError:
             channels.discard(channel_id)
+            raise
+
+    def forget_deleted_queue(self, guild_id: int, channel_id: int) -> None:
+        """Drop queue-specific settings together, only after Discord confirms deletion."""
+        previous = self._config(guild_id)
+        if channel_id not in previous.scrim_channels:
+            return
+        cfg = deepcopy(previous)
+        cfg.scrim_channels.remove(channel_id)
+        for mapping in (cfg.queue_panels, cfg.match_counters, cfg.channel_rank_links, cfg.ping_buttons):
+            mapping.pop(channel_id, None)
+        cfg.staff_overwrites = {k: v for k, v in cfg.staff_overwrites.items()
+                                if not k.endswith(f":{channel_id}")}
+        self._guilds[guild_id] = cfg
+        try:
+            self._save()
+        except OSError:
+            self._guilds[guild_id] = previous
             raise
 
     def remove_scrim_channel(self, guild_id: int, channel_id: int) -> None:

@@ -3010,11 +3010,42 @@ class ScrimCog(commands.Cog):
     @commands.Cog.listener()
     async def on_ready(self):
         for guild in self.bot.guilds:
+            await self._check_missing_queues(guild)
             await self._sync_staff(guild)
+
+    async def _check_missing_queues(self, guild):
+        for cid in self.guild_store.list_scrim_channels(guild.id):
+            if guild.get_channel(cid) is not None:
+                continue
+            try:
+                await guild.fetch_channel(cid)
+            except discord.NotFound as exc:
+                if exc.code == 10003:  # Unknown Channel
+                    await self._forget_deleted_queue(guild.id, cid)
+            except (discord.HTTPException, discord.InvalidData, OSError, asyncio.TimeoutError):
+                logger.warning("Could not verify queue %s in %s. Keeping settings.", cid, guild.id)
+
+    async def _forget_deleted_queue(self, gid, cid):
+        # Serialize with staff sync so it cannot restore a stale permissions snapshot.
+        async with self.staff_access.locks[gid]:
+            if not self.guild_store.is_scrim_channel(gid, cid):
+                return
+            try:
+                # Keep the guild entry until SQLite succeeds so a reconnect can retry.
+                if self.queue_manager:
+                    self.queue_manager.forget_deleted_queue(cid)
+                self.channels.clear(cid)
+                self.guild_store.forget_deleted_queue(gid, cid)
+            except (sqlite3.Error, OSError):
+                logger.exception("Failed to clean up deleted queue %s in %s", cid, gid)
+                return
+            logger.info("Removed deleted queue %s in %s", cid, gid)
 
     @commands.Cog.listener()
     async def on_guild_channel_delete(self, channel):
-        if isinstance(channel, (discord.TextChannel, discord.VoiceChannel)):
+        if isinstance(channel, discord.TextChannel) and self.guild_store.is_scrim_channel(channel.guild.id, channel.id):
+            await self._forget_deleted_queue(channel.guild.id, channel.id)
+        elif isinstance(channel, (discord.TextChannel, discord.VoiceChannel)):
             await self.staff_access.forget_deleted(channel.guild.id, channel.id)
 
     @setup.command(name="staffrole", description="Set the moderator and Tracker reviewer role, or clear it (admin)")
@@ -3035,6 +3066,7 @@ class ScrimCog(commands.Cog):
             return
         await interaction.response.defer(ephemeral=True)
         try:
+            await self._check_missing_queues(guild)
             failed = await self.staff_access.sync(guild, change=True, role=role)
         except OSError:
             await interaction.followup.send("Storage error. Check /setup list and rerun /setup staffrole.", ephemeral=True)

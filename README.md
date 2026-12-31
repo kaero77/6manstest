@@ -187,6 +187,11 @@ This grants no server administration, member movement or general role management
 The bot needs Manage Roles and permission to edit the target channel overwrites.
 Individual member denials can still block access. Use `/setup list` to see the role.
 Repeat the command to retry failed permission changes or replace the role.
+When Discord deletes a queue channel, the bot removes its saved settings,
+panel and waiting roster. On startup and during `/setup staffrole`, it checks
+missing queues with Discord. Only an Unknown Channel response triggers
+cleanup. Access errors and temporary outages leave the queue configured.
+
 Use `/setup staffrole clear:True` to stop delegation and restore the permission bits
 the bot changed. If Discord rejects cleanup, fix permissions and retry clearing.
 

@@ -183,6 +183,11 @@ class QueueManager:
             result[int(channel_id)] = players
         return result
 
+    def forget_deleted_queue(self, channel_id: int) -> None:
+        with self._conn:
+            self._conn.execute("DELETE FROM queue_config WHERE channel_id = ?", (channel_id,))
+            self._conn.execute("DELETE FROM queue_roster WHERE channel_id = ?", (channel_id,))
+
     def clear_queue_roster(self, channel_id: int) -> None:
         self._conn.execute("DELETE FROM queue_roster WHERE channel_id = ?", (channel_id,))
         self._conn.commit()
